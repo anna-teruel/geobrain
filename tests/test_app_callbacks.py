@@ -16,6 +16,7 @@ Skip them (fast unit): pytest -m "not browser"
 """
 
 import json
+import sys
 
 import pytest
 from selenium.webdriver.common.by import By
@@ -23,6 +24,9 @@ from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.support.ui import WebDriverWait
 
 from geobrain.app.server import create_app
+
+# Select-all is Cmd+A on macOS and Ctrl+A elsewhere.
+SELECT_ALL = Keys.COMMAND if sys.platform == "darwin" else Keys.CONTROL
 
 pytestmark = pytest.mark.browser
 
@@ -70,9 +74,10 @@ def _start(dash_duo):
 
 def _set_input(dash_duo, cid, value):
 	"""Replace the text of a controlled (dmc) input - .clear() doesn't fire the
-	React onChange, so select-all then type over it."""
+	React onChange, so select-all then type over it. With the wrong select-all
+	key, the value is appended to the default instead of replacing it."""
 	el = _input(dash_duo, cid)
-	el.send_keys(Keys.CONTROL, "a")
+	el.send_keys(SELECT_ALL, "a")
 	el.send_keys(value)
 
 
