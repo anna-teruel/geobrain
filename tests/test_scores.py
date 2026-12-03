@@ -1,4 +1,4 @@
-"""Tests for scoring: loading, aggregation, and the individual score metrics."""
+"""Tests for scoring: the Scorer metrics and score_table / save_scores."""
 
 import os
 
@@ -6,59 +6,10 @@ import pandas as pd
 import pytest
 
 from geobrain.scores import (
-	compute_animal_region_counts,
-	find_animal_id,
-	load_refatlas_regions,
 	save_scores,
 	score_table,
 	Scorer,
 )
-
-# --- filename parsing -------------------------------------------------------
-
-
-@pytest.mark.parametrize(
-	"filename, expected",
-	[
-		("A1_RefAtlasRegions.csv", "A1"),
-		("/some/path/A2_RefAtlasRegions.csv", "A2"),
-		("grp1-2_RefAtlasRegions.csv", "grp1"),  # collapses on first dash
-	],
-)
-def test_find_animal_id(filename, expected):
-	assert find_animal_id(filename) == expected
-
-
-# --- loading ----------------------------------------------------------------
-
-
-def test_load_refatlas_regions_keeps_background_and_root(quint_dir):
-	# GeoBrain no longer excludes any region by ID (see issue #40 discussion):
-	# root/background aren't universal across atlases, so filtering is left
-	# to the caller instead of being hardcoded here.
-	df = load_refatlas_regions(quint_dir)
-	assert {0, 997}.issubset(set(df["Region ID"].dropna().tolist()))
-	assert "animal" in df.columns
-	assert set(df["animal"]) == {"A1", "A2", "A3", "A4"}
-
-
-def test_load_refatlas_regions_no_files_raises(tmp_path):
-	empty = tmp_path / "empty"
-	empty.mkdir()
-	with pytest.raises(FileNotFoundError):
-		load_refatlas_regions(str(empty))
-
-
-# --- aggregation ------------------------------------------------------------
-
-
-def test_compute_animal_region_counts_sums_duplicates(quint_dir):
-	df = load_refatlas_regions(quint_dir)
-	rbs = compute_animal_region_counts(df)
-	a1_315 = rbs[(rbs["animal"] == "A1") & (rbs["Region ID"] == 315)]
-	assert len(a1_315) == 1
-	# A1 had region 315 split into rows of 4 and 6 -> summed to 10.
-	assert a1_315["objects"].iloc[0] == 10
 
 
 def test_region_counts(region_by_subject):
@@ -245,6 +196,20 @@ def test_score_table_ungrouped_has_all_score_columns(quint_dir):
 		assert col in out.columns
 	assert "group_label" not in out.columns
 	assert set(out["Region ID"].dropna()) == {0, 315, 672, 997}
+
+
+def test_score_table_reports_area_unit(quint_dir):
+	assert set(score_table(quint_dir)["area_unit"]) == {"px2"}
+	assert set(score_table(quint_dir, pixel_size_um=2.0)["area_unit"]) == {"mm2"}
+
+
+def test_score_table_pixel_size_scales_density(quint_dir):
+	px = score_table(quint_dir, scores=["density"])
+	mm = score_table(quint_dir, scores=["density"], pixel_size_um=2.0)
+	# Areas shrink by (0.002 mm)^2 per px2, so densities grow by its inverse.
+	pd.testing.assert_series_equal(
+		mm["density"], px["density"] / 0.002**2, check_names=False, rtol=1e-9
+	)
 
 
 def test_score_table_subset_of_scores(quint_dir):

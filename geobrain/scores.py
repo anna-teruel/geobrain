@@ -1,8 +1,7 @@
 """
-Region-level score tables from QUINT *_RefAtlasRegions.csv exports.
+Region-level scores computed from the score input table (see geobrain.io.SCORE_INPUT).
 """
 
-import glob
 import os
 from collections.abc import Callable
 from typing import ClassVar
@@ -11,108 +10,9 @@ import pandas as pd
 from pandas.api.typing import DataFrameGroupBy
 from scipy.stats import zscore
 
+from geobrain.io import load_quantification
 from geobrain.metadata import MetadataConfig
 from geobrain.types import ReferenceMode, RelAbundanceMethod, ScoreName
-
-
-def find_animal_id(filename: str) -> str:
-	"""
-	Extract the animal identifier from a QUINT region CSV filename.
-
-	Args:
-	    filename: Basename or full path to a QUINT
-	                   *_RefAtlasRegions.csv file.
-
-	Returns:
-	    Collapsed animal ID string.
-	"""
-	base = os.path.basename(filename)
-	base = base.split("_RefAtlasRegions")[0]
-
-	return base.split("-")[0]
-
-
-def load_refatlas_regions(
-	data_dir: str,
-	sep: str = ";",
-	col_id: str = "Region ID",
-	col_name: str = "Region name",
-	col_count: str = "Object count",
-	col_area: str = "Region area",
-) -> pd.DataFrame:
-	"""
-	Load and concatenate QUINT *_RefAtlasRegions.csv files from a directory.
-
-	Args:
-	    data_dir: Folder containing QUINT *_RefAtlasRegions.csv exports.
-	    sep: CSV separator used by QUINT exports (often ';').
-	    col_id: Column name for the Allen region ID.
-	    col_name: Column name for the region name.
-	    col_count: Column name for the object count.
-	    col_area: Column name for the region area (typically in squared pixels).
-
-	Returns:
-	    Long-format table with columns
-	    [col_id, col_name, col_count, col_area, 'animal'].
-
-	Raises:
-	    FileNotFoundError: If no matching files exist in data_dir.
-	"""
-	files = sorted(glob.glob(os.path.join(data_dir, "*_RefAtlasRegions.csv")))
-	if not files:
-		raise FileNotFoundError(f"No *_RefAtlasRegions.csv files found in: {data_dir}")
-
-	out = []
-	for file in files:
-		df = pd.read_csv(file, sep=sep, engine="python")[
-			[col_id, col_name, col_count, col_area]
-		].copy()
-		df["animal"] = find_animal_id(file)
-		df[col_id] = pd.to_numeric(df[col_id], errors="coerce").astype("Int64")
-		df[col_count] = pd.to_numeric(df[col_count], errors="coerce").fillna(0)
-		df[col_area] = pd.to_numeric(df[col_area], errors="coerce").fillna(0)
-
-		out.append(df)
-	return pd.concat(out, ignore_index=True)
-
-
-def compute_animal_region_counts(
-	df: pd.DataFrame,
-	col_id: str = "Region ID",
-	col_name: str = "Region name",
-	col_count: str = "Object count",
-	col_area: str = "Region area",
-) -> pd.DataFrame:
-	"""
-	Collapse raw QUINT rows into per-animal, per-region object counts.
-
-	In QUINT exports, the same brain region may appear multiple times for a
-	given animal. For example, when a region is subdivided into anatomical
-	subregions such as parts of CA1 (cornu ammonis). This function aggregates
-	those rows so that each animal–region pair has a single value representing the
-	total number of detected objects. For downstream analysis, having one value per
-	animal and region is required.
-
-	Args:
-	    df: Output of load_refatlas_regions().
-	    col_id: Region ID column.
-	    col_name: Region name column.
-	    col_count: Object count column.
-	    col_area: Region area column.
-
-	Returns:
-	    DataFrame with columns: [animal, col_id, col_name, objects, region_area]
-	    where 'objects' is the summed count and 'region_area' the mean area
-	    per (animal, region).
-	"""
-	return (
-		df.groupby(["animal", col_id, col_name], dropna=True)
-		.agg(
-			objects=(col_count, "sum"),
-			region_area=(col_area, "mean"),
-		)
-		.reset_index()
-	)
 
 
 class Scorer:
@@ -126,7 +26,8 @@ class Scorer:
 	Args:
 	    region_by_subject : pd.DataFrame
 	        Per-animal, per-region table with 'animal', 'objects' and
-	        'region_area' columns.
+	        'region_area' columns, usually the score input table returned
+	        by a loader (see geobrain.io.SCORE_INPUT).
 	    col_id : str, default="Region ID"
 	        Column containing Allen structure IDs.
 	    col_name : str, default="Region name"
@@ -453,6 +354,7 @@ def score_table(
 	col_name: str = "Region name",
 	col_count: str = "Object count",
 	col_area: str = "Region area",
+	pixel_size_um: float | None = None,
 	metadata_path: str | None = None,
 	metadata_sep: str | None = None,
 	animal_col: str = "animal",
@@ -465,10 +367,9 @@ def score_table(
 	"""
 	Compute region-level score tables from QUINT exports.
 
-	This function loads QUINT ``*_RefAtlasRegions.csv`` files, aggregates
-	object counts per animal and region, optionally merges metadata, and
-	computes one or more region-level scores. It does not save anything to
-	disk.
+	This function loads QUINT ``*_RefAtlasRegions.csv`` files with
+	geobrain.io.from_quint(), optionally merges metadata, and computes one or
+	more region-level scores. It does not save anything to disk.
 
 	Args:
 	    data_dir : str
@@ -478,13 +379,16 @@ def score_table(
 	    sep : str, default=";"
 	        CSV separator used by QUINT exports.
 	    col_id : str, default="Region ID"
-	        Column containing Allen structure IDs.
+	        Region ID column in the QUINT files.
 	    col_name : str, default="Region name"
-	        Column containing region names.
+	        Region name column in the QUINT files.
 	    col_count : str, default="Object count"
-	        Column containing object counts.
+	        Object count column in the QUINT files.
 	    col_area : str, default="Region area"
-	        Column containing region area.
+	        Region area column in the QUINT files (px²).
+	    pixel_size_um : float | None, default=None
+	        Image pixel size in µm. If given, region areas are converted to
+	        mm²; otherwise they stay in px² (see geobrain.io.from_quint()).
 	    metadata_path : str | None, default=None
 	        Optional metadata CSV.
 	    metadata_sep : str | None, default=None
@@ -519,7 +423,9 @@ def score_table(
 	    pd.DataFrame
 	        Region-level score table. If grouping is used, results for all
 	        groups are concatenated into a single table with group identity
-	        stored in the ``group_label`` column.
+	        stored in the ``group_label`` column. The ``area_unit`` column
+	        gives the unit of the region areas used for density ("px2" or
+	        "mm2").
 
 	Raises:
 	    ValueError
@@ -531,22 +437,17 @@ def score_table(
 	    KeyError
 	        If required metadata or grouping columns are missing.
 	"""
-	df = load_refatlas_regions(
-		data_dir=data_dir,
+	region_by_subject = load_quantification(
+		data_dir,
+		source_software="QUINT",
 		sep=sep,
+		pixel_size_um=pixel_size_um,
 		col_id=col_id,
 		col_name=col_name,
 		col_count=col_count,
 		col_area=col_area,
 	)
-
-	region_by_subject = compute_animal_region_counts(
-		df,
-		col_id=col_id,
-		col_name=col_name,
-		col_count=col_count,
-		col_area=col_area,
-	)
+	area_unit = region_by_subject["area_unit"].iloc[0]
 
 	metadata = MetadataConfig(
 		metadata_path=metadata_path,
@@ -569,27 +470,27 @@ def score_table(
 			reference_group=reference_group,
 			group_name_sep=group_name_sep,
 		)
-		reference_stats = Scorer.compute_reference_stats(ref_df, col_id=col_id, col_name=col_name)
+		reference_stats = Scorer.compute_reference_stats(ref_df)
 
 	def score(df: pd.DataFrame) -> pd.DataFrame:
 		return Scorer(
 			df,
-			col_id=col_id,
-			col_name=col_name,
 			rel_abundance_method=rel_abundance_method,
 			reference_stats=reference_stats,
 		).compute(scores)
 
 	if group_cols is None:
-		return score(region_by_subject)
+		result = score(region_by_subject)
+	else:
+		group_score_tables = []
+		for group, sub_df in region_by_subject.groupby("group_label", dropna=False):
+			group_score_df = score(sub_df)
+			group_score_df.insert(0, "group_label", str(group))
+			group_score_tables.append(group_score_df)
+		result = pd.concat(group_score_tables, ignore_index=True)
 
-	group_score_tables = []
-	for group, sub_df in region_by_subject.groupby("group_label", dropna=False):
-		group_score_df = score(sub_df)
-		group_score_df.insert(0, "group_label", str(group))
-		group_score_tables.append(group_score_df)
-
-	return pd.concat(group_score_tables, ignore_index=True)
+	result["area_unit"] = area_unit
+	return result
 
 
 def save_scores(data_dir: str, out_path: str, **score_table_kwargs) -> pd.DataFrame:

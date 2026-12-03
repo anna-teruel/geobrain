@@ -7,6 +7,7 @@ different tools. Each tool has a loader that turns its files into the same
 table, SCORE_INPUT, which is what scoring uses.
 """
 
+import glob
 import json
 import os
 import warnings
@@ -449,3 +450,103 @@ def load_quantification(path: str, source_software: str, **kwargs) -> pd.DataFra
 	df = _LOADERS[source_software](path, **kwargs)
 	validate_quantification(df)
 	return df
+
+
+# --- QUINT ------------------------------------------------------------------
+
+
+@register_loader("QUINT")
+def from_quint(
+	path: str,
+	sep: str = ";",
+	pixel_size_um: float | None = None,
+	col_id: str = "Region ID",
+	col_name: str = "Region name",
+	col_count: str = "Object count",
+	col_area: str = "Region area",
+) -> pd.DataFrame:
+	"""
+	Load QUINT (Nutil) *_RefAtlasRegions.csv exports.
+
+	Each file holds the object counts per region for one animal (or one
+	section of it). The animal ID is taken from the file name: everything
+	before "_RefAtlasRegions", cut at the first "-" (e.g. "A1-s001" -> "A1").
+	Rows of the same animal and region are combined by from_table().
+
+	Nutil reports region areas in pixels (px²). With pixel_size_um, they are
+	converted to mm². Without it, areas stay in px² and a warning is shown:
+	densities then depend on image resolution, so they can only be compared
+	between images taken at the same resolution.
+
+	Args:
+	    path : str
+	        Folder containing the *_RefAtlasRegions.csv files.
+	    sep : str, default=";"
+	        CSV separator.
+	    pixel_size_um : float | None, default=None
+	        Size of one image pixel in µm, used to convert areas to mm².
+	    col_id, col_name, col_count, col_area : str
+	        Names of the region ID, region name, object count and region area
+	        columns in the files. The defaults match Nutil's exports.
+
+	Returns:
+	    pd.DataFrame
+	        The score input table (see SCORE_INPUT).
+
+	Raises:
+	    FileNotFoundError
+	        If the folder has no *_RefAtlasRegions.csv files.
+	"""
+	raw = _read_refatlas_regions(path, sep, [col_id, col_name, col_count, col_area])
+
+	if pixel_size_um is None:
+		area_unit = "px2"
+		warnings.warn(
+			"QUINT region areas are in pixels (px2), so densities depend on image "
+			"resolution. Pass pixel_size_um to convert them to mm2.",
+			stacklevel=2,
+		)
+	else:
+		area_unit = "mm2"
+		raw[col_area] = raw[col_area] * (pixel_size_um / 1000) ** 2
+
+	return from_table(
+		raw,
+		area_unit=area_unit,
+		column_map={
+			"Region ID": col_id,
+			"Region name": col_name,
+			"objects": col_count,
+			"region_area": col_area,
+		},
+	)
+
+
+def _read_refatlas_regions(path: str, sep: str, columns: list[str]) -> pd.DataFrame:
+	"""
+	Read and stack all *_RefAtlasRegions.csv files in a folder.
+
+	Adds an 'animal' column from each file name. Values that aren't numbers
+	become a missing Region ID, or a count or area of 0, as in Nutil's own
+	exports.
+	"""
+	files = sorted(glob.glob(os.path.join(path, "*_RefAtlasRegions.csv")))
+	if not files:
+		raise FileNotFoundError(f"No *_RefAtlasRegions.csv files found in: {path}")
+
+	col_id, _, col_count, col_area = columns
+	tables = []
+	for file in files:
+		df = pd.read_csv(file, sep=sep, engine="python")[columns].copy()
+		df["animal"] = _quint_animal_id(file)
+		df[col_id] = pd.to_numeric(df[col_id], errors="coerce").astype("Int64")
+		df[col_count] = pd.to_numeric(df[col_count], errors="coerce").fillna(0)
+		df[col_area] = pd.to_numeric(df[col_area], errors="coerce").fillna(0)
+		tables.append(df)
+	return pd.concat(tables, ignore_index=True)
+
+
+def _quint_animal_id(filename: str) -> str:
+	"""Animal ID from a QUINT file name: 'A1-s001_RefAtlasRegions.csv' -> 'A1'."""
+	base = os.path.basename(filename).split("_RefAtlasRegions")[0]
+	return base.split("-")[0]
