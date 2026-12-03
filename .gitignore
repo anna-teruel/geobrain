@@ -10,3 +10,6 @@ examples/data
 htmlcov/
 coverage.xml
 .pytest_cache/
+
+# macOS
+.DS_Store
