@@ -22,7 +22,17 @@ from geobrain.coord_system import (
 	slice_index_to_coordinate_mm,
 	slice_plane_axes,
 )
-from geobrain.io import load_atlas, load_geojson, load_score, save_figure
+from geobrain.io import (
+	from_table,
+	get_supported_source_software,
+	load_atlas,
+	load_geojson,
+	load_quantification,
+	load_score,
+	register_loader,
+	save_figure,
+	validate_quantification,
+)
 from geobrain.metadata import MetadataConfig
 from geobrain.scores import (
 	compute_animal_region_counts,
@@ -32,7 +42,7 @@ from geobrain.scores import (
 	Scorer,
 	score_table,
 )
-from geobrain.types import ReferenceMode, RelAbundanceMethod, ScoreName
+from geobrain.types import AreaUnit, ReferenceMode, RelAbundanceMethod, ScoreName
 
 __all__ = [
 	"BrainGlobeAtlas",
@@ -60,6 +70,11 @@ __all__ = [
 	"load_geojson",
 	"load_score",
 	"save_figure",
+	"from_table",
+	"validate_quantification",
+	"register_loader",
+	"get_supported_source_software",
+	"load_quantification",
 	"MetadataConfig",
 	"compute_animal_region_counts",
 	"find_animal_id",
@@ -67,6 +82,7 @@ __all__ = [
 	"save_scores",
 	"Scorer",
 	"score_table",
+	"AreaUnit",
 	"ReferenceMode",
 	"RelAbundanceMethod",
 	"ScoreName",
