@@ -23,6 +23,7 @@ from geobrain.coord_system import (
 	slice_plane_axes,
 )
 from geobrain.io import (
+	from_quint,
 	from_table,
 	get_supported_source_software,
 	load_atlas,
@@ -35,9 +36,6 @@ from geobrain.io import (
 )
 from geobrain.metadata import MetadataConfig
 from geobrain.scores import (
-	compute_animal_region_counts,
-	find_animal_id,
-	load_refatlas_regions,
 	save_scores,
 	Scorer,
 	score_table,
@@ -71,14 +69,12 @@ __all__ = [
 	"load_score",
 	"save_figure",
 	"from_table",
+	"from_quint",
 	"validate_quantification",
 	"register_loader",
 	"get_supported_source_software",
 	"load_quantification",
 	"MetadataConfig",
-	"compute_animal_region_counts",
-	"find_animal_id",
-	"load_refatlas_regions",
 	"save_scores",
 	"Scorer",
 	"score_table",

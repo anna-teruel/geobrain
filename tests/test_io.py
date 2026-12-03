@@ -11,6 +11,8 @@ import pytest
 import geobrain.io as geobrain_io
 from geobrain.io import (
 	SCORE_INPUT,
+	_quint_animal_id,
+	from_quint,
 	from_table,
 	get_supported_source_software,
 	load_geojson,
@@ -137,19 +139,6 @@ def test_from_table_sums_counts_and_averages_area_per_animal_region():
 	assert row["objects"] == 10
 	assert row["region_area"] == pytest.approx(3.0)
 	assert len(out) == 2
-
-
-def test_from_table_matches_compute_animal_region_counts(quint_dir):
-	from geobrain.scores import compute_animal_region_counts, load_refatlas_regions
-
-	raw = load_refatlas_regions(quint_dir)
-	expected = compute_animal_region_counts(raw)
-	out = from_table(
-		raw,
-		area_unit="px2",
-		column_map={"objects": "Object count", "region_area": "Region area"},
-	)
-	assert_frame_equal(out.drop("area_unit"), expected)
 
 
 def test_from_table_keeps_hemispheres_separate_and_normalizes_labels():
@@ -282,3 +271,97 @@ def test_load_quantification_validates_loader_output(clean_registry):
 	register_loader("Broken")(lambda path: _raw())  # forgot from_table: no area_unit
 	with pytest.raises(ValueError, match="area_unit"):
 		load_quantification("x", source_software="Broken")
+
+
+# --- QUINT loader ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+	"filename, expected",
+	[
+		("A1_RefAtlasRegions.csv", "A1"),
+		("/some/path/A2_RefAtlasRegions.csv", "A2"),
+		("grp1-2_RefAtlasRegions.csv", "grp1"),  # cut at the first dash
+	],
+)
+def test_quint_animal_id(filename, expected):
+	assert _quint_animal_id(filename) == expected
+
+
+def test_from_quint_returns_one_row_per_animal_and_region(quint_dir):
+	with pytest.warns(UserWarning, match="px2"):
+		out = from_quint(quint_dir)
+
+	# Values from the quint_dir fixture. Background (0) and root (997) are kept:
+	# they aren't universal across atlases (see #40), so filtering is left to
+	# the caller. A1's region 315 is split into two rows (4 + 6).
+	regions = {0: "Clear Label", 315: "Isocortex", 672: "Caudoputamen", 997: "root"}
+	counts = {
+		"A1": [1, 10, 0, 0],
+		"A2": [1, 20, 4, 0],
+		"A3": [1, 6, 2, 0],
+		"A4": [1, 8, 0, 0],
+	}
+	expected = pl.DataFrame(
+		{
+			"animal": [a for a in counts for _ in regions],
+			"Region ID": list(regions) * len(counts),
+			"Region name": list(regions.values()) * len(counts),
+			"objects": [c for a in counts for c in counts[a]],
+			"region_area": [0.0, 100.0, 50.0, 72746.0] * len(counts),
+			"area_unit": ["px2"] * len(regions) * len(counts),
+		}
+	)
+	assert_frame_equal(out, expected)
+
+
+def test_from_quint_converts_area_to_mm2_with_pixel_size(quint_dir, recwarn):
+	out = from_quint(quint_dir, pixel_size_um=2.0)
+	assert set(out["area_unit"]) == {"mm2"}
+	area = out.filter((pl.col("animal") == "A1") & (pl.col("Region ID") == 315))["region_area"][0]
+	# 100 px2 * (2 um = 0.002 mm)^2 = 0.0004 mm2
+	assert area == pytest.approx(100 * 0.002**2)
+	assert not [w for w in recwarn if "px2" in str(w.message)]
+
+
+def test_from_quint_custom_column_names_and_separator(tmp_path):
+	(tmp_path / "M7_RefAtlasRegions.csv").write_text(
+		"id,name,count,area\n315,Isocortex,3,10.0\n", encoding="utf-8"
+	)
+	out = from_quint(
+		str(tmp_path),
+		sep=",",
+		pixel_size_um=1.0,
+		col_id="id",
+		col_name="name",
+		col_count="count",
+		col_area="area",
+	)
+	assert list(out.columns) == list(SCORE_INPUT)
+	assert out.select("animal", "Region ID", "objects").row(0) == ("M7", 315, 3)
+
+
+def test_from_quint_multi_character_separator_raises(quint_dir):
+	with pytest.raises(ValueError, match="single character"):
+		from_quint(quint_dir, sep=";;")
+
+
+def test_from_quint_missing_column_names_the_file(tmp_path):
+	(tmp_path / "M7_RefAtlasRegions.csv").write_text(
+		"Region ID;Region name\n315;Isocortex\n", encoding="utf-8"
+	)
+	with pytest.raises(ValueError, match=r"\['Object count', 'Region area'\] not found in .*M7"):
+		from_quint(str(tmp_path))
+
+
+def test_from_quint_no_files_raises(tmp_path):
+	with pytest.raises(FileNotFoundError, match="RefAtlasRegions"):
+		from_quint(str(tmp_path))
+
+
+def test_quint_is_registered(quint_dir):
+	assert "QUINT" in get_supported_source_software()
+	with pytest.warns(UserWarning):
+		via_registry = load_quantification(quint_dir, source_software="QUINT")
+		direct = from_quint(quint_dir)
+	assert_frame_equal(via_registry, direct)

@@ -1,79 +1,16 @@
-"""Tests for scoring: loading, aggregation, and the individual score metrics."""
+"""Tests for scoring: the Scorer metrics and score_table / save_scores."""
 
 import os
 
 import polars as pl
 import pytest
-from polars.testing import assert_frame_equal
+from polars.testing import assert_frame_equal, assert_series_equal
 
 from geobrain.scores import (
-	compute_animal_region_counts,
-	find_animal_id,
-	load_refatlas_regions,
 	save_scores,
 	score_table,
 	Scorer,
 )
-
-
-# --- filename parsing -------------------------------------------------------
-
-
-@pytest.mark.parametrize(
-	"filename, expected",
-	[
-		("A1_RefAtlasRegions.csv", "A1"),
-		("/some/path/A2_RefAtlasRegions.csv", "A2"),
-		("grp1-2_RefAtlasRegions.csv", "grp1"),  # collapses on first dash
-	],
-)
-def test_find_animal_id(filename, expected):
-	assert find_animal_id(filename) == expected
-
-
-# --- loading ----------------------------------------------------------------
-
-
-def test_load_refatlas_regions_keeps_background_and_root(quint_dir):
-	# GeoBrain no longer excludes any region by ID (see issue #40 discussion):
-	# root/background aren't universal across atlases, so filtering is left
-	# to the caller instead of being hardcoded here.
-	df = load_refatlas_regions(quint_dir)
-	assert {0, 997}.issubset(set(df["Region ID"].drop_nulls().to_list()))
-	assert "animal" in df.columns
-	assert set(df["animal"]) == {"A1", "A2", "A3", "A4"}
-
-
-def test_load_refatlas_regions_no_files_raises(tmp_path):
-	empty = tmp_path / "empty"
-	empty.mkdir()
-	with pytest.raises(FileNotFoundError):
-		load_refatlas_regions(str(empty))
-
-
-def test_load_refatlas_regions_multi_character_separator_raises(quint_dir):
-	with pytest.raises(ValueError, match="single character"):
-		load_refatlas_regions(quint_dir, sep=";;")
-
-
-def test_load_refatlas_regions_missing_column_names_the_file(tmp_path):
-	(tmp_path / "M7_RefAtlasRegions.csv").write_text(
-		"Region ID;Region name\n315;Isocortex\n", encoding="utf-8"
-	)
-	with pytest.raises(ValueError, match=r"\['Object count', 'Region area'\] not found in .*M7"):
-		load_refatlas_regions(str(tmp_path))
-
-
-# --- aggregation ------------------------------------------------------------
-
-
-def test_compute_animal_region_counts_sums_duplicates(quint_dir):
-	df = load_refatlas_regions(quint_dir)
-	rbs = compute_animal_region_counts(df)
-	a1_315 = rbs.filter((pl.col("animal") == "A1") & (pl.col("Region ID") == 315))
-	assert len(a1_315) == 1
-	# A1 had region 315 split into rows of 4 and 6 -> summed to 10.
-	assert a1_315["objects"][0] == 10
 
 
 def test_region_counts(region_by_subject):
@@ -270,6 +207,18 @@ def test_score_table_keeps_per_region_n_animals(quint_dir):
 	out = score_table(quint_dir, scores=["rel_abundance"])
 	n = dict(zip(out["Region ID"], out["n_animals"]))
 	assert (n[315], n[672]) == (5, 4)
+
+
+def test_score_table_reports_area_unit(quint_dir):
+	assert set(score_table(quint_dir)["area_unit"]) == {"px2"}
+	assert set(score_table(quint_dir, pixel_size_um=2.0)["area_unit"]) == {"mm2"}
+
+
+def test_score_table_pixel_size_scales_density(quint_dir):
+	px = score_table(quint_dir, scores=["density"])
+	mm = score_table(quint_dir, scores=["density"], pixel_size_um=2.0)
+	# Areas shrink by (0.002 mm)^2 per px2, so densities grow by its inverse.
+	assert_series_equal(mm["density"], px["density"] / 0.002**2, check_names=False, rel_tol=1e-9)
 
 
 def test_score_table_subset_of_scores(quint_dir):
