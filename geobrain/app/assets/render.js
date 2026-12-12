@@ -411,7 +411,7 @@ window.dash_clientside.geobrain = {
 	// Open the data-setup modal on the step whose chip was clicked.
 	openSetup: function () {
 		const id = window.dash_clientside.callback_context.triggered_id;
-		const step = { "chip-slices": "slices", "chip-scores": "scores" }[id] || "atlas";
+		const step = { "chip-slices": "slices", "chip-scores": "scores", "chip-export": "export" }[id] || "atlas";
 		return [true, step];
 	},
 
@@ -424,10 +424,11 @@ window.dash_clientside.geobrain = {
 		const atlas = atlasName || (nSlices ? "From GeoJSON" : "Not loaded");
 		const sl = nSlices ? `${nSlices} ${(geometry && geometry.orientation) || "loaded"}` : "Not built";
 		const sc = nGroups ? `${nGroups} group${nGroups === 1 ? "" : "s"}` : "Not computed";
+		const ex = nGroups ? "Ready" : "Nothing to export";
 		const cls = ["gb", (atlasName || nSlices) && "has-atlas", nSlices && "has-slices", nGroups && "has-scores"]
 			.filter(Boolean)
 			.join(" ");
-		return [cls, atlas, sl, sc, atlas, sl, sc];
+		return [cls, atlas, sl, sc, ex, atlas, sl, sc, ex];
 	},
 
 	// Legend chip in the stage toolbar: the active colorscale and its limits.
@@ -476,7 +477,7 @@ document.addEventListener("keydown", function (e) {
 	if ((e.key === " " || e.key === "Enter") && toggleRegionRow(e)) e.preventDefault();
 });
 
-// Dropdowns (color settings, export): a click on a .gb-popwrap's button toggles
+// Dropdowns (color settings): a click on a .gb-popwrap's button toggles
 // it, a click anywhere else closes it. composedPath, not e.target: picking an
 // option inside a Select removes the option from the DOM before this runs.
 document.addEventListener("click", function (e) {

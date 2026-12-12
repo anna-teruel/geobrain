@@ -40,13 +40,14 @@ REF_MODES = [
 ]
 EXPORT_FORMATS = [{"label": f.upper(), "value": f} for f in ("svg", "png", "pdf", "html")]
 
-# Pipeline steps: (key, title, value shown until the step has run). The key ties
+# Pipeline steps: (key, title, value shown until the step can run). The key ties
 # together a top-bar chip, a setup-modal tab and the `has-<key>` class that
 # render.js `pipeline` puts on #app-root (styles.css turns the dots into checks).
 PIPELINE = [
 	("atlas", "Atlas", "Not loaded"),
 	("slices", "Slices", "Not built"),
 	("scores", "Scores", "Not computed"),
+	("export", "Export", "Nothing to export"),
 ]
 
 # Palette anchored on the logo: its violet is the primary color, and the dark and
@@ -148,7 +149,7 @@ def _browse_field(input_id, button_id, label, **input_kwargs):
 	)
 
 
-# setup modal: the three pipeline steps
+# setup modal: the four pipeline steps
 def _step(title, blurb, body, status, actions):
 	"""One setup step: its form on top, status/progress and actions pinned below."""
 	return html.Div(
@@ -472,6 +473,64 @@ def _step_scores():
 	)
 
 
+def _step_export():
+	return _step(
+		"Export figure",
+		"Save the current slice, every slice, or a publication grid of groups x slices.",
+		[
+			_browse_field("export-dir", "browse-export-dir-btn", "Output folder", value="."),
+			dmc.Flex(
+				[
+					dmc.TextInput(
+						id="export-name", label="File name", value="brain_slice", style={"flex": 1}
+					),
+					dmc.Stack(
+						[
+							dmc.Text("Format", size="sm", fw=500),
+							dmc.SegmentedControl(
+								id="export-format", data=EXPORT_FORMATS, value="svg"
+							),
+						],
+						gap=4,
+					),
+				],
+				gap="sm",
+				align="flex-end",
+			),
+			dmc.Divider(),
+			html.Div(
+				[
+					dmc.Text("Publication grid", fw=600, size="sm"),
+					dmc.Text(
+						"Rows = groups, columns = slices in the range. Range is in mm from "
+						"bregma, or slice index when the atlas has no bregma.",
+						size="xs",
+						c="dimmed",
+					),
+				]
+			),
+			dmc.Flex(
+				[
+					dmc.NumberInput(id="pub-from", label="From", step=0.5, style={"flex": 1}),
+					dmc.NumberInput(id="pub-to", label="To", step=0.5, style={"flex": 1}),
+					dmc.Button("Export grid", id="export-pub-btn", variant="default"),
+				],
+				gap="sm",
+				align="flex-end",
+			),
+		],
+		[
+			dmc.Text(id="export-progress-label", size="xs", c="dimmed"),
+			dmc.Progress(id="export-progress", value=0, animated=False, striped=True),
+			dmc.Text(id="export-status", size="xs", c="dimmed"),
+		],
+		[
+			dmc.Button("All slices", id="export-all-btn", variant="default"),
+			dmc.Button("This slice", id="export-btn"),
+		],
+	)
+
+
 def _setup_modal():
 	return dmc.Modal(
 		dmc.Tabs(
@@ -507,6 +566,7 @@ def _setup_modal():
 				dmc.TabsPanel(_step_atlas(), value="atlas"),
 				dmc.TabsPanel(_step_slices(), value="slices"),
 				dmc.TabsPanel(_step_scores(), value="scores"),
+				dmc.TabsPanel(_step_export(), value="export"),
 			],
 			id="setup-tabs",
 			value="atlas",
@@ -544,52 +604,6 @@ def _popover(trigger, body, width):
 
 
 # top bar: brand, pipeline status, global actions
-def _export_popover():
-	return _popover(
-		dmc.Button("Export", id="export-open-btn"),
-		dmc.Stack(
-			[
-				dmc.Text("Export figure", fw=600, size="sm"),
-				_browse_field("export-dir", "browse-export-dir-btn", "Output folder", value="."),
-				dmc.TextInput(id="export-name", label="File name", value="brain_slice"),
-				dmc.SegmentedControl(
-					id="export-format", data=EXPORT_FORMATS, value="svg", fullWidth=True
-				),
-				dmc.Group(
-					[
-						dmc.Button("All slices", id="export-all-btn", variant="default"),
-						dmc.Button("This slice", id="export-btn"),
-					],
-					grow=True,
-					gap="xs",
-				),
-				dmc.Divider(),
-				dmc.Text("Publication grid", fw=600, size="sm"),
-				dmc.Text(
-					"Rows = groups, columns = slices in the range. Range is in mm from "
-					"bregma, or slice index when the atlas has no bregma.",
-					size="xs",
-					c="dimmed",
-				),
-				dmc.Group(
-					[
-						dmc.NumberInput(id="pub-from", label="From", step=0.5),
-						dmc.NumberInput(id="pub-to", label="To", step=0.5),
-					],
-					grow=True,
-					gap="xs",
-				),
-				dmc.Button("Export grid", id="export-pub-btn", variant="default"),
-				dmc.Progress(id="export-progress", value=0, animated=False, striped=True),
-				dmc.Text(id="export-progress-label", size="xs", c="dimmed"),
-				dmc.Text(id="export-status", size="xs", c="dimmed"),
-			],
-			gap="sm",
-		),
-		340,
-	)
-
-
 def _header():
 	return html.Header(
 		[
@@ -636,7 +650,6 @@ def _header():
 						styles={"track": {"cursor": "pointer"}, "trackLabel": {"fontSize": "1rem"}},
 						**{"aria-label": "Dark theme"},
 					),
-					_export_popover(),
 				],
 				gap="sm",
 				ml="auto",
@@ -878,7 +891,7 @@ def build_layout():
 		forceColorScheme="dark",
 		theme=THEME,
 		# Single full-viewport page: top bar, then the stage beside the regions
-		# panel. Everything else lives in the setup modal and two popovers.
+		# panel. Everything else lives in the setup modal and the color popover.
 		children=html.Div(
 			[
 				*_stores(),

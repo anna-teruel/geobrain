@@ -345,7 +345,7 @@ body {
 	flex: none;
 }
 
-/* Dropdowns under the color legend and the Export button (render.js toggles is-open). */
+/* Dropdown under the color legend (render.js toggles is-open). */
 .gb-popwrap {
 	position: relative;
 }
@@ -452,12 +452,12 @@ body {
 	border-color: var(--mantine-primary-color-filled);
 }
 
-/* Status lines take no room in the export popover until they say something. */
+/* Status lines take no room in the export step until they say something. */
 #export-progress-label:empty,
 #export-status:empty {
 	display: none;
 }
-/* "Saved: <path>" has no spaces to break on; wrap it inside the popover. */
+/* "Saved: <path>" has no spaces to break on; wrap it inside the step footer. */
 #export-status {
 	overflow-wrap: anywhere;
 }
