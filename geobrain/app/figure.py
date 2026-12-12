@@ -550,7 +550,8 @@ def build_publication_figure(
 	for i, group in enumerate(groups):
 		dom = fig.layout[f"yaxis{i * n_cols + 1 if i else ''}"].domain
 		if group:
-			n = next((r["n_animals"] for r in scores[group] if r.get("n_animals")), None)
+			# Group size: per-region n_animals peaks at it; frequency-only tables carry total_animals.
+			n = max((r.get("n_animals") or r.get("total_animals") or 0 for r in scores[group]), default=0)
 			label = f"<b>{group}</b>" + (
 				f"<br><span style='font-size:12px;color:#666'>n = {int(n)}</span>" if n else ""
 			)

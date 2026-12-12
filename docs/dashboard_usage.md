@@ -99,12 +99,9 @@ Defines which slices to cut and turns the atlas volume into polygon geometry.
      bregma. Slices outside the atlas are skipped.
    - **Every other atlas**: mm from the first slice along the chosen axis. The
      inputs are pre-filled with the span of the brain tissue.
-3. **Advanced build options** (collapsed by default):
-   - **Polygon mode** — *Contour (smooth)* for clean curved outlines, or
-     *Raster (fast)* for speed.
-   - **Min area (px)** — drop regions smaller than this on a slice.
-   - **Simplify (px)** — polygon simplification tolerance.
-   - **Smooth sigma** — outline smoothing strength.
+3. **Outline resolution** — *Fast* traces voxel edges (quickest, blocky), *Smooth*
+   (default) gives clean curved outlines, *Detailed* keeps smaller regions
+   and finer edges at the cost of build time and file size.
 4. Click **Build slices**. A progress bar reports each slice as it's built.
 5. **Save GeoJSON** (optional) — downloads the geometry as
    `brain_slices.geojson` so you can reload it later via Step 1's "Saved files"
@@ -127,17 +124,16 @@ Loads your QUINT output and computes per-region metrics.
 3. **Metadata CSV** — path to a metadata table (one row per animal). **This is
    required to compute scores.** Use **Browse** to select the file.
 4. **Separator** (metadata) — defaults to `;`.
-5. **Grouping** (collapsed by default) — how animals are grouped and how the
-   relative-abundance reference is defined:
+5. **Grouping** — how animals are grouped and how relative abundance is
+   normalized:
    - **Animal column** — metadata column identifying each animal (default
      `animal`).
    - **Group column(s)** — metadata column(s) to group by (default `group`;
      comma-separate for multiple).
-   - **Rel. abundance method** — *Within* or *Reference*. Details are covered in
-      [Understanding Scores](score_definitions.md).
-   - **Reference mode** — *Pooled* or *Group*. Details are covered in
-      [Understanding Scores](score_definitions.md).
-   - **Reference group (if mode = group)** — which group is the reference.
+   - **Rel. abundance reference** — *Within* (each cohort against itself),
+     *All animals* (pooled reference), or *One group* (type the reference
+     group, e.g. a control cohort, in the field beside it). Details are covered
+     in [Understanding Scores](score_definitions.md).
 6. Click **Compute scores**. This computes **relative abundance**, **frequency**
    and **density** for every region, per group. A progress bar reports status.
 7. **Save CSV** (optional) — downloads `region_scores.csv` (all groups

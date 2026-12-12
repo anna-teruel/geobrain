@@ -213,6 +213,16 @@ def test_score_table_ungrouped_has_all_score_columns(quint_dir):
 	assert set(out["Region ID"].dropna()) == {0, 315, 672, 997}
 
 
+def test_score_table_keeps_per_region_n_animals(quint_dir):
+	"""n_animals counts the animals behind each region, not the whole cohort."""
+	# A5 lists only 315, so 672 is backed by 4 of the 5 animals.
+	with open(os.path.join(quint_dir, "A5_RefAtlasRegions.csv"), "w") as f:
+		f.write("Region ID;Region name;Object count;Region area\n315;Isocortex;5;100.0\n")
+	out = score_table(quint_dir, scores=["rel_abundance"])
+	n = dict(zip(out["Region ID"], out["n_animals"]))
+	assert (n[315], n[672]) == (5, 4)
+
+
 def test_score_table_subset_of_scores(quint_dir):
 	out = score_table(quint_dir, scores=["density"])
 	assert "density" in out.columns

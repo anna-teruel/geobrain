@@ -191,7 +191,7 @@ def test_export_slice_no_scores_exports_empty_atlas(
 		return "fig"
 
 	monkeypatch.setattr(figure, "build_export_figure", fake_build_export_figure)
-	monkeypatch.setattr(cb, "_figure_bytes", lambda fig, ext: b"img")
+	monkeypatch.setattr(cb, "_figure_bytes", lambda fig, ext, **_: b"img")
 
 	fn = callbacks_by_name["export_slice"]
 	slices = [{"slice_index": 1}]
@@ -259,7 +259,7 @@ def test_export_all_slices_no_scores_exports_empty_atlas(
 		return "fig"
 
 	monkeypatch.setattr(figure, "build_export_figure", fake_build_export_figure)
-	monkeypatch.setattr(cb, "_figure_bytes", lambda fig, ext: b"img")
+	monkeypatch.setattr(cb, "_figure_bytes", lambda fig, ext, **_: b"img")
 
 	fn = callbacks_by_name["export_all_slices"]
 	slices = [{"slice_index": 1}, {"slice_index": 2}]
@@ -288,7 +288,7 @@ def test_export_all_slices_with_scores_exports(callbacks_by_name, toast_ctx, ses
 		return "fig"
 
 	monkeypatch.setattr(figure, "build_export_figure", fake_build_export_figure)
-	monkeypatch.setattr(cb, "_figure_bytes", lambda fig, ext: b"img")
+	monkeypatch.setattr(cb, "_figure_bytes", lambda fig, ext, **_: b"img")
 
 	fn = callbacks_by_name["export_all_slices"]
 	scores = {"All": [{"Region ID": 315, "density": 0.2}]}
@@ -360,7 +360,7 @@ def test_build_geo_drops_slices_outside_atlas(callbacks_by_name, toast_ctx, sess
 	cache.put(session, "coord_species", "mouse")
 	# At 25 um bregma is slice 228, so 5.6..6.0 mm spans indices -12..4; only 0-2 exist.
 	result = callbacks_by_name["build_geo"](
-		lambda _: None, 1, session, "coronal", 5.6, 6.0, None, "raster", 5.0, 0.0, 1.0
+		lambda _: None, 1, session, "coronal", 5.6, 6.0, None, "fast"
 	)
 	slices = result[1]
 	assert [s["slice_index"] for s in slices] == [0, 1, 2]
@@ -448,7 +448,7 @@ def test_export_slice_side_by_side_passes_every_group(
 		"build_export_figure",
 		lambda *, score_records, **kw: captured.update(r=score_records),
 	)
-	monkeypatch.setattr(cb, "_figure_bytes", lambda fig, ext: b"img")
+	monkeypatch.setattr(cb, "_figure_bytes", lambda fig, ext, **_: b"img")
 
 	scores = {"control": [{"Region ID": 1}], "treated": [{"Region ID": 2}], "All (mean)": []}
 	args = list(_export_args(session, scores, [{"slice_index": 1}]))

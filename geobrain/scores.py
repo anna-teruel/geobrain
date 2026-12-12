@@ -590,7 +590,7 @@ def score_table(
 		)
 
 	if group_cols is None:
-		result = _compute_selected_scores(
+		return _compute_selected_scores(
 			df=region_by_subject,
 			scores=scores,
 			col_id=col_id,
@@ -598,8 +598,6 @@ def score_table(
 			rel_abundance_method=rel_abundance_method,
 			reference_stats=reference_stats,
 		)
-		result["n_animals"] = region_by_subject["animal"].nunique()
-		return result
 
 	group_score_tables = []
 	for group, sub_df in region_by_subject.groupby("group_label", dropna=False):
@@ -613,7 +611,6 @@ def score_table(
 		)
 
 		group_score_df.insert(0, "group_label", str(group))
-		group_score_df["n_animals"] = sub_df["animal"].nunique()
 		group_score_tables.append(group_score_df)
 
 	return pd.concat(group_score_tables, ignore_index=True)

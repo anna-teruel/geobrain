@@ -360,11 +360,15 @@ body {
 
 /* ── data setup modal ── */
 /* Child selectors: the Atlas step nests its own (pill) tabs inside this one. */
+/* Fixed width: opening an accordion widens the panel, which would squeeze the list. */
 .gb-setup > .mantine-Tabs-list {
-	width: 236px;
+	flex: 0 0 236px;
 	gap: 4px;
 	padding: 12px;
 	background: var(--gb-ground);
+}
+.gb-setup > .mantine-Tabs-panel {
+	min-width: 0;
 }
 .gb-setup > .mantine-Tabs-list > .mantine-Tabs-tab {
 	padding: 10px 12px;

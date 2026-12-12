@@ -16,10 +16,24 @@ ORIENTATIONS = [
 	{"label": "Sagittal", "value": "sagittal"},
 	{"label": "Horizontal", "value": "horizontal"},
 ]
-POLYGON_MODES = [
-	{"label": "Contour (smooth)", "value": "contour"},
-	{"label": "Raster (fast)", "value": "raster"},
-]
+# Slice-outline presets -> mask_to_polygon kwargs. Fast/Smooth are the old
+# raster/contour defaults; shortcut: Detailed values are untuned, check on a real atlas.
+OUTLINE_PRESETS = {
+	"fast": {"polygon_mode": "raster", "min_area_px": 5.0, "simplify_px": 0.8, "smooth_sigma": 1.0},
+	"smooth": {
+		"polygon_mode": "contour",
+		"min_area_px": 5.0,
+		"simplify_px": 0.8,
+		"smooth_sigma": 1.0,
+	},
+	"detailed": {
+		"polygon_mode": "contour",
+		"min_area_px": 2.0,
+		"simplify_px": 0.3,
+		"smooth_sigma": 0.5,
+	},
+}
+OUTLINE_OPTIONS = [{"label": k.capitalize(), "value": k} for k in OUTLINE_PRESETS]
 SCORES = [
 	{"label": "Rel. abundance", "value": "rel_abundance"},
 	{"label": "Frequency", "value": "frequency"},
@@ -30,13 +44,16 @@ COLORSCALES = [{"label": name, "value": name} for name in CUSTOM_COLORSCALES] + 
 	for name in dir(px.colors.sequential)
 	if not name.startswith("_") and isinstance(getattr(px.colors.sequential, name), list)
 ]
-REL_METHODS = [
+# Rel. abundance reference -> score_table kwargs; the group itself comes from ref-group.
+REL_REFERENCES = {
+	"within": {"rel_abundance_method": "within", "reference_mode": "pooled"},
+	"pooled": {"rel_abundance_method": "reference", "reference_mode": "pooled"},
+	"group": {"rel_abundance_method": "reference", "reference_mode": "group"},
+}
+REL_REFERENCE_OPTIONS = [
 	{"label": "Within", "value": "within"},
-	{"label": "Reference", "value": "reference"},
-]
-REF_MODES = [
-	{"label": "Pooled", "value": "pooled"},
-	{"label": "Group", "value": "group"},
+	{"label": "All animals", "value": "pooled"},
+	{"label": "One group", "value": "group"},
 ]
 EXPORT_FORMATS = [{"label": f.upper(), "value": f} for f in ("svg", "png", "pdf", "html")]
 
@@ -297,14 +314,30 @@ def _step_slices():
 		"Slices",
 		"Cut the atlas into region outlines at regular positions.",
 		[
-			dmc.Stack(
+			dmc.Group(
 				[
-					dmc.Text("Orientation", size="sm", fw=500),
-					dmc.SegmentedControl(
-						id="orientation-select", data=ORIENTATIONS, value="coronal"
+					dmc.Stack(
+						[
+							dmc.Text("Orientation", size="sm", fw=500),
+							dmc.SegmentedControl(
+								id="orientation-select", data=ORIENTATIONS, value="coronal"
+							),
+						],
+						gap=4,
+						align="flex-start",
+					),
+					dmc.Stack(
+						[
+							dmc.Text("Outline resolution", size="sm", fw=500),
+							dmc.SegmentedControl(
+								id="outline-preset", data=OUTLINE_OPTIONS, value="smooth"
+							),
+						],
+						gap=4,
+						align="flex-start",
 					),
 				],
-				gap=4,
+				gap="lg",
 				align="flex-start",
 			),
 			dmc.SimpleGrid(
@@ -333,48 +366,6 @@ def _step_slices():
 				spacing="sm",
 			),
 			dmc.Text(id="geo-range-hint", size="xs", c="dimmed"),
-			dmc.Accordion(
-				value=None,
-				children=dmc.AccordionItem(
-					[
-						dmc.AccordionControl("Advanced build options"),
-						dmc.AccordionPanel(
-							dmc.SimpleGrid(
-								[
-									dmc.Select(
-										id="polygon-mode-select",
-										label="Polygon mode",
-										data=POLYGON_MODES,
-										value="contour",
-										allowDeselect=False,
-									),
-									dmc.NumberInput(
-										id="min-area-px",
-										label="Min area (px)",
-										value=5.0,
-										step=1.0,
-									),
-									dmc.NumberInput(
-										id="simplify-px",
-										label="Simplify (px)",
-										value=0.8,
-										step=0.1,
-									),
-									dmc.NumberInput(
-										id="smooth-sigma",
-										label="Smooth sigma",
-										value=1.0,
-										step=0.1,
-									),
-								],
-								cols=4,
-								spacing="sm",
-							)
-						),
-					],
-					value="adv",
-				),
-			),
 		],
 		[
 			dmc.Text(id="geo-progress-label", size="xs", c="dimmed"),
@@ -422,45 +413,41 @@ def _step_scores():
 				gap="xs",
 				align="flex-end",
 			),
-			dmc.Accordion(
-				value=None,
-				children=dmc.AccordionItem(
-					[
-						dmc.AccordionControl("Grouping"),
-						dmc.AccordionPanel(
-							dmc.SimpleGrid(
-								[
-									dmc.TextInput(
-										id="animal-col", label="Animal column", value="animal"
-									),
-									dmc.TextInput(
-										id="group-col", label="Group column(s)", value="group"
-									),
-									dmc.Select(
-										id="rel-method-select",
-										label="Rel. abundance method",
-										data=REL_METHODS,
-										value="within",
-										allowDeselect=False,
-									),
-									dmc.Select(
-										id="ref-mode-select",
-										label="Reference mode",
-										data=REF_MODES,
-										value="pooled",
-										allowDeselect=False,
-									),
-									dmc.TextInput(
-										id="ref-group", label="Reference group (if mode=group)"
-									),
-								],
-								cols=3,
-								spacing="sm",
-							)
-						),
-					],
-					value="meta",
-				),
+			dmc.SimpleGrid(
+				[
+					dmc.TextInput(id="animal-col", label="Animal column", value="animal"),
+					dmc.TextInput(
+						id="group-col",
+						label="Group column(s)",
+						value="group",
+						placeholder="Comma-separate several",
+					),
+				],
+				cols=2,
+				spacing="sm",
+			),
+			dmc.Stack(
+				[
+					dmc.Text("Rel. abundance reference", size="sm", fw=500),
+					dmc.Group(
+						[
+							dmc.SegmentedControl(
+								id="rel-ref-select", data=REL_REFERENCE_OPTIONS, value="within"
+							),
+							# Enabled only for "One group" (clientside callback).
+							dmc.TextInput(
+								id="ref-group",
+								placeholder="Reference group",
+								disabled=True,
+								style={"flex": 1},
+								**{"aria-label": "Reference group"},
+							),
+						],
+						gap="sm",
+						wrap="nowrap",
+					),
+				],
+				gap=4,
 			),
 		],
 		[

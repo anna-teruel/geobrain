@@ -22,6 +22,8 @@ from geobrain.app.layout import (
 	BREGMA_DEFAULT_RANGE,
 	DEFAULT_ATLAS,
 	DEFAULT_ATLAS_NAME,
+	OUTLINE_PRESETS,
+	REL_REFERENCES,
 	atlas_options,
 	pick_option,
 	resolution_options,
@@ -271,9 +273,11 @@ def _slice_filename(name: str, orientation: str | None, coordinate_mm, slice_ind
 	return f"{name}_slice{slice_index}"
 
 
-def _figure_bytes(fig, ext: str) -> bytes:
+def _figure_bytes(fig, ext: str, include_plotlyjs=True) -> bytes:
 	"""Render a figure to the bytes of an ``ext`` file (html, or a kaleido image)."""
-	return fig.to_html().encode() if ext == "html" else fig.to_image(format=ext)
+	if ext == "html":
+		return fig.to_html(include_plotlyjs=include_plotlyjs).encode()
+	return fig.to_image(format=ext)
 
 
 # Child script for the tkinter dialog (Linux/Windows). Runs in its own process
@@ -556,10 +560,7 @@ def register_callbacks(app) -> None:
 		State("geo-start", "value"),
 		State("geo-end", "value"),
 		State("geo-step", "value"),
-		State("polygon-mode-select", "value"),
-		State("min-area-px", "value"),
-		State("simplify-px", "value"),
-		State("smooth-sigma", "value"),
+		State("outline-preset", "value"),
 		background=True,
 		progress=[Output("geo-progress", "value"), Output("geo-progress-label", "children")],
 		running=[(Output("build-geo-btn", "disabled"), True, False)],
@@ -573,10 +574,7 @@ def register_callbacks(app) -> None:
 		start_mm,
 		end_mm,
 		step_mm,
-		polygon_mode,
-		min_area_px,
-		simplify_px,
-		smooth_sigma,
+		outline_preset,
 	):
 		volume = cache.get(session_id, "volume")
 		structure_df = cache.get(session_id, "structure_df")
@@ -635,10 +633,7 @@ def register_callbacks(app) -> None:
 				orientation=orientation,
 				resolution_um=res,
 				slice_indices=indices,
-				min_area_px=float(min_area_px),
-				simplify_px=float(simplify_px),
-				smooth_sigma=float(smooth_sigma),
-				polygon_mode=polygon_mode,
+				**OUTLINE_PRESETS[outline_preset],
 				progress=_report,
 				species=species,
 				voxel_size_um=voxel,
@@ -663,8 +658,7 @@ def register_callbacks(app) -> None:
 		State("metadata-sep", "value"),
 		State("animal-col", "value"),
 		State("group-col", "value"),
-		State("rel-method-select", "value"),
-		State("ref-mode-select", "value"),
+		State("rel-ref-select", "value"),
 		State("ref-group", "value"),
 		background=True,
 		progress=[Output("score-progress", "value"), Output("score-progress-label", "children")],
@@ -680,8 +674,7 @@ def register_callbacks(app) -> None:
 		metadata_sep,
 		animal_col,
 		group_col,
-		rel_method,
-		ref_mode,
+		rel_ref,
 		ref_group,
 	):
 		if not data_dir or not os.path.isdir(data_dir):
@@ -706,8 +699,7 @@ def register_callbacks(app) -> None:
 				metadata_sep=metadata_sep or None,
 				animal_col=animal_col or "animal",
 				group_col=_parse_cols(group_col),
-				rel_abundance_method=rel_method or "within",
-				reference_mode=ref_mode or "pooled",
+				**REL_REFERENCES[rel_ref or "within"],
 				reference_group=_parse_cols(ref_group),
 			)
 		except Exception as exc:  # surface a clean message instead of a traceback
@@ -947,6 +939,7 @@ def register_callbacks(app) -> None:
 		Output("group-col", "value", allow_duplicate=True),
 		Output("ref-group", "value", allow_duplicate=True),
 		Output("export-name", "value", allow_duplicate=True),
+		Output("selected-rids-store", "data", allow_duplicate=True),
 		Input("clear-cache-btn", "n_clicks"),
 		State("session-store", "data"),
 		prevent_initial_call=True,
@@ -982,6 +975,7 @@ def register_callbacks(app) -> None:
 			"group",  # group-col
 			"",  # ref-group
 			"brain_slice",  # export-name
+			[],  # selected-rids-store
 		)
 
 	@app.callback(
@@ -1244,7 +1238,8 @@ def register_callbacks(app) -> None:
 					filename = _slice_filename(
 						name or "brain_slice", orientation, meta.get("coordinate_mm"), slice_index
 					)
-					zf.writestr(f"{filename}.{ext}", _figure_bytes(fig, ext))
+					# Embedded plotly.js is ~5 MB per file; the zip would not fit in a browser download.
+					zf.writestr(f"{filename}.{ext}", _figure_bytes(fig, ext, include_plotlyjs="cdn"))
 		except Exception as exc:  # missing kaleido, etc.
 			set_progress((0, _status(f"Export failed: {exc}", "red")))
 			_notify(f"Export failed: {exc}", "error")
@@ -1304,6 +1299,12 @@ def register_callbacks(app) -> None:
 		Input("static-color", "value"),
 		Input("static-color-toggle", "checked"),
 		Input("region-filter", "value"),
+	)
+
+	app.clientside_callback(
+		"(ref) => ref !== 'group'",
+		Output("ref-group", "disabled"),
+		Input("rel-ref-select", "value"),
 	)
 
 	app.clientside_callback(

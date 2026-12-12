@@ -123,3 +123,11 @@ def test_same_fill_neighbours_share_one_trace():
 	assert [t.fillcolor for t in fills][0] == "#d9d9d9"
 	assert len(fills) == 2
 	assert len(fills[0].x) == 7 and np.isnan(fills[0].x[3])  # two rings, NaN gap between
+
+
+def test_publication_figure_n_from_total_animals():
+	"""Frequency-only tables have no n_animals; the group size comes from total_animals."""
+	payload, scores, meta = _grid_inputs([1.5, 1.0])
+	scores = {g: [{"Region ID": 1, "frequency": 0.5, "total_animals": 4}] for g in scores}
+	fig = figure.build_publication_figure(payload, scores, meta, "frequency", "RdBu_r", 0, 1)
+	assert any("n = 4" in a.text for a in fig.layout.annotations)

@@ -356,7 +356,6 @@ window.dash_clientside.geobrain = {
 			selActive && !selected.has(rid) ? NA_COLOR : flat ? staticColor || "#fa5252" : colorFromStops(v, stops, vmin, vmax);
 
 		const names = new Map();
-		pickRecords(scores, groups[0]).forEach((row) => names.set(row["Region ID"], row["Region name"]));
 		groups.forEach((g) => pickRecords(scores, g).forEach((row) => names.has(row["Region ID"]) || names.set(row["Region ID"], row["Region name"])));
 		let rows = Array.from(present)
 			.filter((rid) => names.has(rid))
