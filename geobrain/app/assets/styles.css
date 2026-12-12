@@ -57,7 +57,7 @@ body {
 	letter-spacing: -0.01em;
 }
 .gb-mark {
-	height: 28px;
+	height: 32px;
 	display: block;
 }
 .gb-pipe {
@@ -107,14 +107,16 @@ body {
 }
 .has-atlas .gb-step-atlas .gb-dot,
 .has-slices .gb-step-slices .gb-dot,
-.has-scores .gb-step-scores .gb-dot {
+.has-scores .gb-step-scores .gb-dot,
+.has-export .gb-step-export .gb-dot {
 	border-color: var(--gb-ok);
 	background: var(--gb-ok);
 	font-size: 0; /* hide the number, keep it for screen readers */
 }
 .has-atlas .gb-step-atlas .gb-dot::after,
 .has-slices .gb-step-slices .gb-dot::after,
-.has-scores .gb-step-scores .gb-dot::after {
+.has-scores .gb-step-scores .gb-dot::after,
+.has-export .gb-step-export .gb-dot::after {
 	content: "✓";
 	font-size: 11px;
 	font-weight: 700;
@@ -149,16 +151,6 @@ body {
 	align-items: center;
 	gap: 8px 12px;
 	padding: 12px 16px;
-}
-.gb-push {
-	margin-left: auto;
-}
-.gb-legend {
-	display: inline-flex;
-	align-items: center;
-	gap: 8px;
-	font-variant-numeric: tabular-nums;
-	font-weight: 500;
 }
 .gb-legend-bar {
 	width: 120px;

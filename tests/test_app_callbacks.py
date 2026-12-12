@@ -16,6 +16,7 @@ Skip them (fast unit): pytest -m "not browser"
 """
 
 import json
+import os
 
 import pytest
 from selenium.webdriver.common.by import By
@@ -271,7 +272,6 @@ def test_clear_cache_resets(dash_duo, geojson_file, scores_file):
 
 def test_downloads_emit_files(dash_duo, geojson_file, scores_file):
 	"""download_geojson / download_scores stream files to the browser."""
-	import os
 
 	_start(dash_duo)
 	dash_duo.wait_for_element("#brain-graph", timeout=20)
@@ -291,22 +291,18 @@ def test_downloads_emit_files(dash_duo, geojson_file, scores_file):
 	_wait(dash_duo, lambda: downloaded("region_scores.csv"), timeout=20)
 
 
-def test_export_current_slice(dash_duo, geojson_file, scores_file, tmp_path):
-	"""export_slice builds the static figure and saves it (figure.build_export_figure
-	+ save_figure)."""
+def test_export_current_slice(dash_duo, geojson_file, scores_file):
+	"""export_slice builds the static figure and streams it as a browser download."""
 	_start(dash_duo)
 	dash_duo.wait_for_element("#brain-graph", timeout=20)
 	_load_geojson_and_scores(dash_duo, geojson_file, scores_file)
 
-	out_dir = tmp_path / "export"
-	out_dir.mkdir()
-	_open(dash_duo, "#chip-export", "export-dir")
-	_set_input(dash_duo, "export-dir", str(out_dir))
-
+	_open(dash_duo, "#chip-export", "export-btn")
 	dash_duo.find_element("#export-btn").click()
-	dash_duo.wait_for_contains_text("#export-status", "Saved", timeout=60)
+	dash_duo.wait_for_contains_text("#export-status", "Downloading", timeout=60)
 
-	assert list(out_dir.glob("brain_slice.*")), "no exported file written"
+	path = os.path.join(dash_duo.download_path, "brain_slice.svg")
+	_wait(dash_duo, lambda: os.path.exists(path), timeout=20)
 
 
 def test_process_data_background(dash_duo, geojson_file, quint_dir, metadata_csv):

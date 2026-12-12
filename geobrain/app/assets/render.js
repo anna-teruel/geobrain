@@ -141,8 +141,7 @@ window.dash_clientside.geobrain = {
 				ns._rafPending = false;
 				const args = ns._latestArgs;
 				ns._latestArgs = null;
-				const fig = ns.buildFigure.apply(ns, args);
-				window.Plotly.react(gd, fig.data, fig.layout);
+				window.dash_clientside.set_props("brain-graph", { figure: ns.buildFigure.apply(ns, args) });
 			});
 		}
 		return window.dash_clientside.no_update;
@@ -406,6 +405,10 @@ window.dash_clientside.geobrain = {
 		return [];
 	},
 
+	clearStatus: function () {
+		return "";
+	},
+
 	// ---- shell chrome (top bar, setup modal, slice bar) ----
 
 	// Open the data-setup modal on the step whose chip was clicked.
@@ -417,7 +420,7 @@ window.dash_clientside.geobrain = {
 
 	// Pipeline status for the top-bar chips and the setup-modal nav. The has-*
 	// classes on #app-root drive the done checks and the empty state (styles.css).
-	pipeline: function (atlasName, slices, geometry, scores) {
+	pipeline: function (atlasName, slices, geometry, scores, exportStatus) {
 		const nSlices = (slices || []).length;
 		const nGroups = Object.keys(scores || {}).filter((g) => g !== COMBINED_GROUP).length;
 		// Loaded GeoJSON carries its own geometry, so it satisfies the atlas step too.
@@ -425,19 +428,20 @@ window.dash_clientside.geobrain = {
 		const sl = nSlices ? `${nSlices} ${(geometry && geometry.orientation) || "loaded"}` : "Not built";
 		const sc = nGroups ? `${nGroups} group${nGroups === 1 ? "" : "s"}` : "Not computed";
 		const ex = nGroups ? "Ready" : "Nothing to export";
-		const cls = ["gb", (atlasName || nSlices) && "has-atlas", nSlices && "has-slices", nGroups && "has-scores"]
+		// Export has no store: it counts as done while its status line shows the success check.
+		const exported = String((exportStatus && exportStatus.props && exportStatus.props.children) || "").startsWith("✓");
+		const cls = ["gb", (atlasName || nSlices) && "has-atlas", nSlices && "has-slices", nGroups && "has-scores", exported && "has-export"]
 			.filter(Boolean)
 			.join(" ");
 		return [cls, atlas, sl, sc, ex, atlas, sl, sc, ex];
 	},
 
-	// Legend chip in the stage toolbar: the active colorscale and its limits.
-	legend: function (stops, zmin, zmax) {
+	// Legend chip in the stage toolbar: the active colorscale (limits live on the plot's colorbar).
+	legend: function (stops) {
 		const css = (stops && stops.length ? stops : FALLBACK_STOPS)
 			.map((s) => `rgb(${s[1].join(",")}) ${s[0] * 100}%`)
 			.join(", ");
-		const txt = (v) => (isNum(v) ? String(Number(v)) : "auto");
-		return [{ background: `linear-gradient(90deg, ${css})` }, txt(zmin), txt(zmax)];
+		return { background: `linear-gradient(90deg, ${css})` };
 	},
 
 	stepSlice: function (prev, next, value, min, max) {

@@ -268,6 +268,7 @@ def _step_atlas():
 				],
 				value="atlas",
 				variant="pills",
+				keepMountedMode="display-none",  # see setup-tabs
 			),
 		],
 		# While an atlas downloads, load_raw's progress puts is-downloading on
@@ -478,7 +479,6 @@ def _step_export():
 		"Export figure",
 		"Save the current slice, every slice, or a publication grid of groups x slices.",
 		[
-			_browse_field("export-dir", "browse-export-dir-btn", "Output folder", value="."),
 			dmc.Flex(
 				[
 					dmc.TextInput(
@@ -570,6 +570,9 @@ def _setup_modal():
 			],
 			id="setup-tabs",
 			value="atlas",
+			# Not the default "activity": React <Activity> pauses hidden panels, so a
+			# background callback (e.g. atlas load enabling Build slices) could be missed.
+			keepMountedMode="display-none",
 			orientation="vertical",
 			className="gb-setup",
 		),
@@ -608,10 +611,7 @@ def _header():
 	return html.Header(
 		[
 			html.Div(
-				[
-					html.Img(src="/assets/GeoBrain_mark.png", alt="", className="gb-mark"),
-					html.Span("GeoBrain"),
-				],
+				html.Img(src="/assets/GeoBrain_logo_wide.png", alt="GeoBrain", className="gb-mark"),
 				className="gb-brand",
 			),
 			html.Nav(
@@ -663,14 +663,7 @@ def _header():
 def _color_popover():
 	return _popover(
 		dmc.Button(
-			html.Span(
-				[
-					html.Span(id="legend-min"),
-					html.Span(id="legend-bar", className="gb-legend-bar"),
-					html.Span(id="legend-max"),
-				],
-				className="gb-legend gb-num",
-			),
+			html.Span(id="legend-bar", className="gb-legend-bar"),
 			id="color-open-btn",
 			variant="default",
 			rightSection="▾",
@@ -738,6 +731,7 @@ def _stage():
 			html.Div(
 				[
 					dmc.SegmentedControl(id="score-select", data=SCORES, value="rel_abundance"),
+					_color_popover(),
 					dmc.Select(
 						id="group-select",
 						data=[],
@@ -746,7 +740,6 @@ def _stage():
 						w=180,
 						**{"aria-label": "Group"},
 					),
-					html.Div(_color_popover(), className="gb-push"),
 				],
 				className="gb-toolbar",
 			),
@@ -882,6 +875,8 @@ def _stores():
 		dcc.Download(id="download-geojson"),
 		dcc.Download(id="download-scores"),
 		dcc.Download(id="download-pub"),
+		dcc.Download(id="download-slice"),
+		dcc.Download(id="download-all"),
 	]
 
 

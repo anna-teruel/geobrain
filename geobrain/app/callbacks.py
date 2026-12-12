@@ -7,6 +7,7 @@ import os
 import subprocess
 import sys
 import uuid
+import zipfile
 
 import dash_mantine_components as dmc
 import numpy as np
@@ -270,6 +271,11 @@ def _slice_filename(name: str, orientation: str | None, coordinate_mm, slice_ind
 	return f"{name}_slice{slice_index}"
 
 
+def _figure_bytes(fig, ext: str) -> bytes:
+	"""Render a figure to the bytes of an ``ext`` file (html, or a kaleido image)."""
+	return fig.to_html().encode() if ext == "html" else fig.to_image(format=ext)
+
+
 # Child script for the tkinter dialog (Linux/Windows). Runs in its own process
 # so tkinter can own the main thread (Dash callbacks run on worker threads). The
 # dialog name (askdirectory / askopenfilename) is passed as argv[1].
@@ -408,14 +414,6 @@ def register_callbacks(app) -> None:
 	)
 	def browse_metadata(n_clicks):
 		return _browse_path(directory=False)
-
-	@app.callback(
-		Output("export-dir", "value"),
-		Input("browse-export-dir-btn", "n_clicks"),
-		prevent_initial_call=True,
-	)
-	def browse_export_dir(n_clicks):
-		return _browse_path(directory=True)
 
 	@app.callback(
 		Output("atlas-select", "data"),
@@ -948,7 +946,6 @@ def register_callbacks(app) -> None:
 		Output("animal-col", "value", allow_duplicate=True),
 		Output("group-col", "value", allow_duplicate=True),
 		Output("ref-group", "value", allow_duplicate=True),
-		Output("export-dir", "value", allow_duplicate=True),
 		Output("export-name", "value", allow_duplicate=True),
 		Input("clear-cache-btn", "n_clicks"),
 		State("session-store", "data"),
@@ -984,7 +981,6 @@ def register_callbacks(app) -> None:
 			"animal",  # animal-col
 			"group",  # group-col
 			"",  # ref-group
-			".",  # export-dir
 			"brain_slice",  # export-name
 		)
 
@@ -1007,6 +1003,7 @@ def register_callbacks(app) -> None:
 
 	@app.callback(
 		Output("export-status", "children"),
+		Output("download-slice", "data"),
 		Input("export-btn", "n_clicks"),
 		State("session-store", "data"),
 		State("scores-store", "data"),
@@ -1017,7 +1014,6 @@ def register_callbacks(app) -> None:
 		State("colorscale-select", "value"),
 		State("zmin-input", "value"),
 		State("zmax-input", "value"),
-		State("export-dir", "value"),
 		State("export-name", "value"),
 		State("export-format", "value"),
 		State("selected-rids-store", "data"),
@@ -1036,7 +1032,6 @@ def register_callbacks(app) -> None:
 		colorscale,
 		zmin,
 		zmax,
-		out_dir,
 		name,
 		fmt,
 		selected_ids,
@@ -1046,10 +1041,10 @@ def register_callbacks(app) -> None:
 		geometry = cache.get(session_id, "geometry")
 		if geometry is None:
 			_notify("Build or load slices first.", "warning")
-			return "No geometry in memory - build or load slices first."
+			return "No geometry in memory - build or load slices first.", no_update
 		if not slices:
 			_notify("Nothing to export yet.", "warning")
-			return "Nothing to export yet."
+			return "Nothing to export yet.", no_update
 
 		records = _records_for(scores, group)
 		slice_index = int(slices[int(slider_val)]["slice_index"])
@@ -1072,14 +1067,14 @@ def register_callbacks(app) -> None:
 				selected_rids=selected,
 				flat_color=flat,
 			)
-			path = geobrain.save_figure(
-				fig, out_dir=out_dir or ".", filename=name or "brain_slice", extension=fmt or "svg"
-			)
-		except Exception as exc:  # bad path, missing kaleido, etc.
+			ext = fmt or "svg"
+			fname = f"{name or 'brain_slice'}.{ext}"
+			download = dcc.send_bytes(_figure_bytes(fig, ext), fname)
+		except Exception as exc:  # missing kaleido, etc.
 			_notify(f"Export failed: {exc}", "error")
-			return _status(f"Export failed: {exc}", "red")
-		_notify(f"Saved: {path}", "success")
-		return _status(f"Saved: {path}", "green")
+			return _status(f"Export failed: {exc}", "red"), no_update
+		_notify(f"Downloading {fname}", "success")
+		return _status(f"✓ Downloading {fname}", "green"), download
 
 	@app.callback(
 		Output("export-status", "children", allow_duplicate=True),
@@ -1161,18 +1156,16 @@ def register_callbacks(app) -> None:
 			)
 			ext = fmt or "svg"
 			fname = f"{name or 'brain_slice'}_grid.{ext}"
-			if ext == "html":
-				download = dcc.send_string(fig.to_html(), fname)
-			else:
-				download = dcc.send_bytes(fig.to_image(format=ext), fname)
+			download = dcc.send_bytes(_figure_bytes(fig, ext), fname)
 		except Exception as exc:  # missing kaleido, etc.
 			_notify(f"Export failed: {exc}", "error")
 			return _status(f"Export failed: {exc}", "red"), no_update
 		_notify(f"Downloading {fname}", "success")
-		return _status(f"Downloading {fname}", "green"), download
+		return _status(f"✓ Downloading {fname}", "green"), download
 
 	@app.callback(
 		Output("export-status", "children", allow_duplicate=True),
+		Output("download-all", "data"),
 		Input("export-all-btn", "n_clicks"),
 		State("session-store", "data"),
 		State("scores-store", "data"),
@@ -1182,7 +1175,6 @@ def register_callbacks(app) -> None:
 		State("colorscale-select", "value"),
 		State("zmin-input", "value"),
 		State("zmax-input", "value"),
-		State("export-dir", "value"),
 		State("export-name", "value"),
 		State("export-format", "value"),
 		State("selected-rids-store", "data"),
@@ -1207,7 +1199,6 @@ def register_callbacks(app) -> None:
 		colorscale,
 		zmin,
 		zmax,
-		out_dir,
 		name,
 		fmt,
 		selected_ids,
@@ -1217,10 +1208,10 @@ def register_callbacks(app) -> None:
 		geometry = cache.get(session_id, "geometry")
 		if geometry is None:
 			_notify("Build or load slices first.", "warning")
-			return "No geometry in memory - build or load slices first."
+			return "No geometry in memory - build or load slices first.", no_update
 		if not slices:
 			_notify("Nothing to export yet.", "warning")
-			return "Nothing to export yet."
+			return "Nothing to export yet.", no_update
 
 		records = _records_for(scores, group)
 		orientation = geometry.get("orientation")
@@ -1231,36 +1222,51 @@ def register_callbacks(app) -> None:
 		selected, flat = _selected_flat(selected_ids, static_color, use_flat)
 
 		n = len(slices)
+		ext = fmt or "svg"
+		buf = io.BytesIO()
 		try:
-			for i, meta in enumerate(slices, start=1):
-				slice_index = int(meta["slice_index"])
-				set_progress((int(i / n * 100), f"Exporting slice {i}/{n}…"))
-				fig = figure.build_export_figure(
-					geometry_payload=geometry,
-					score_records=records,
-					slice_index=slice_index,
-					score=score,
-					colorscale=colorscale,
-					zmin=zmin,
-					zmax=zmax,
-					title=f"{score} - slice {slice_index}" if scores else None,
-					selected_rids=selected,
-					flat_color=flat,
-				)
-				filename = _slice_filename(
-					name or "brain_slice", orientation, meta.get("coordinate_mm"), slice_index
-				)
-				geobrain.save_figure(
-					fig, out_dir=out_dir or ".", filename=filename, extension=fmt or "svg"
-				)
-		except Exception as exc:  # bad path, missing kaleido, etc.
+			with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+				for i, meta in enumerate(slices, start=1):
+					slice_index = int(meta["slice_index"])
+					set_progress((int(i / n * 100), f"Exporting slice {i}/{n}…"))
+					fig = figure.build_export_figure(
+						geometry_payload=geometry,
+						score_records=records,
+						slice_index=slice_index,
+						score=score,
+						colorscale=colorscale,
+						zmin=zmin,
+						zmax=zmax,
+						title=f"{score} - slice {slice_index}" if scores else None,
+						selected_rids=selected,
+						flat_color=flat,
+					)
+					filename = _slice_filename(
+						name or "brain_slice", orientation, meta.get("coordinate_mm"), slice_index
+					)
+					zf.writestr(f"{filename}.{ext}", _figure_bytes(fig, ext))
+		except Exception as exc:  # missing kaleido, etc.
 			set_progress((0, _status(f"Export failed: {exc}", "red")))
 			_notify(f"Export failed: {exc}", "error")
-			return _status(f"Export failed: {exc}", "red")
+			return _status(f"Export failed: {exc}", "red"), no_update
 
 		set_progress((100, ""))
-		_notify(f"Saved {n} slice(s) to {out_dir or '.'}", "success")
-		return _status(f"Saved {n} slice(s) to {out_dir or '.'}", "green")
+		fname = f"{name or 'brain_slice'}_slices.zip"
+		_notify(f"Downloading {n} slice(s) as {fname}", "success")
+		return (
+			_status(f"✓ Downloading {n} slice(s) as {fname}", "green"),
+			dcc.send_bytes(buf.getvalue(), fname),
+		)
+
+	# Clear the last result (and its checkmark) the moment a new export starts.
+	app.clientside_callback(
+		ClientsideFunction(namespace="geobrain", function_name="clearStatus"),
+		Output("export-status", "children", allow_duplicate=True),
+		Input("export-btn", "n_clicks"),
+		Input("export-pub-btn", "n_clicks"),
+		Input("export-all-btn", "n_clicks"),
+		prevent_initial_call=True,
+	)
 
 	app.clientside_callback(
 		ClientsideFunction(namespace="geobrain", function_name="render"),
@@ -1354,16 +1360,13 @@ def register_callbacks(app) -> None:
 		Input("slices-store", "data"),
 		Input("geometry-store", "data"),
 		Input("scores-store", "data"),
+		Input("export-status", "children"),
 	)
 
 	app.clientside_callback(
 		ClientsideFunction(namespace="geobrain", function_name="legend"),
 		Output("legend-bar", "style"),
-		Output("legend-min", "children"),
-		Output("legend-max", "children"),
 		Input("colorscale-stops-store", "data"),
-		Input("zmin-input", "value"),
-		Input("zmax-input", "value"),
 	)
 
 	app.clientside_callback(
