@@ -26,14 +26,10 @@ from geobrain.io import load_atlas, load_geojson, load_score, save_figure
 from geobrain.metadata import MetadataConfig
 from geobrain.scores import (
 	compute_animal_region_counts,
-	compute_reference_stats,
-	compute_region_counts,
-	consistency_score,
-	density_score,
 	find_animal_id,
 	load_refatlas_regions,
-	relative_abundance,
 	save_scores,
+	Scorer,
 	score_table,
 )
 from geobrain.types import ReferenceMode, RelAbundanceMethod, ScoreName
@@ -66,14 +62,10 @@ __all__ = [
 	"save_figure",
 	"MetadataConfig",
 	"compute_animal_region_counts",
-	"compute_reference_stats",
-	"compute_region_counts",
-	"consistency_score",
-	"density_score",
 	"find_animal_id",
 	"load_refatlas_regions",
-	"relative_abundance",
 	"save_scores",
+	"Scorer",
 	"score_table",
 	"ReferenceMode",
 	"RelAbundanceMethod",
