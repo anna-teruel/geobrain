@@ -10,8 +10,8 @@ import uuid
 import zipfile
 
 import dash_mantine_components as dmc
-import numpy as np
-import pandas as pd
+import polars as pl
+import polars.selectors as cs
 from dash import ClientsideFunction, Input, Output, State, dcc, no_update, set_props
 from pydantic import ValidationError
 
@@ -82,18 +82,12 @@ def _status(message: str, color: str):
 	return dmc.Text(message, c=color, span=True, inherit=True)
 
 
-def _df_records(df: pd.DataFrame) -> list[dict]:
-	"""DataFrame -> JSON-safe records (NaN -> None, ints where sensible)."""
-	clean = df.replace({np.nan: None}).copy()
+def _df_records(df: pl.DataFrame) -> list[dict]:
+	"""DataFrame -> JSON-safe records (NaN -> None, Region ID as int)."""
+	clean = df.with_columns(cs.float().fill_nan(None))
 	if "Region ID" in clean.columns:
-		clean["Region ID"] = clean["Region ID"].apply(
-			lambda v: int(v) if v is not None and not _is_nan(v) else None
-		)
-	return clean.to_dict("records")
-
-
-def _is_nan(v) -> bool:
-	return isinstance(v, float) and math.isnan(v)
+		clean = clean.with_columns(pl.col("Region ID").cast(pl.Int64, strict=False))
+	return clean.to_dicts()
 
 
 def _decode_upload(contents: str) -> bytes:
@@ -171,16 +165,23 @@ def _records_for(scores, group):
 	return scores[group if group in scores else next(iter(scores))]
 
 
-def _combine_groups_mean(groups: dict[str, pd.DataFrame]) -> pd.DataFrame:
+def _combine_groups_mean(groups: dict[str, pl.DataFrame]) -> pl.DataFrame:
 	"""Per-region mean of every numeric score column across all groups.
 
 	Region name is carried over from the first group a region appears in.
 	"""
-	all_df = pd.concat(groups.values(), ignore_index=True)
-	mean_df = all_df.groupby("Region ID", as_index=False).mean(numeric_only=True)
-	names = all_df.drop_duplicates("Region ID").set_index("Region ID")["Region name"]
-	mean_df["Region name"] = mean_df["Region ID"].map(names)
-	return mean_df
+	# NaN counts as missing, so it doesn't turn a region's mean into NaN.
+	all_df = pl.concat(groups.values(), how="diagonal_relaxed").with_columns(
+		cs.float().fill_nan(None)
+	)
+	numeric = [c for c, dtype in all_df.schema.items() if dtype.is_numeric() and c != "Region ID"]
+	names = [pl.col("Region name").first()] if "Region name" in all_df.columns else []
+	return (
+		all_df.drop_nulls("Region ID")
+		.group_by("Region ID")
+		.agg(pl.col(numeric).mean(), *names)
+		.sort("Region ID")
+	)
 
 
 def _scores_to_store(result) -> dict:
@@ -195,10 +196,10 @@ def _scores_to_store(result) -> dict:
 	if isinstance(result, dict):
 		groups = {str(k): v for k, v in result.items()}
 	elif "group_label" in result.columns:
-		groups = {
-			str(g): sub.drop(columns=["group_label"])
-			for g, sub in result.groupby("group_label", sort=False)
-		}
+		parts = result.drop_nulls("group_label").partition_by(
+			"group_label", maintain_order=True, include_key=False, as_dict=True
+		)
+		groups = {str(key[0]): sub for key, sub in parts.items()}
 	else:
 		groups = {"All": result}
 
@@ -784,12 +785,16 @@ def register_callbacks(app) -> None:
 		groups = {k: v for k, v in scores.items() if k != COMBINED_GROUP_LABEL}
 		frames = []
 		for group, records in groups.items():
-			df = pd.DataFrame(records)
+			if not records:
+				continue
+			df = pl.DataFrame(records, infer_schema_length=None)
 			if len(groups) > 1:
-				df.insert(0, "group_label", group)
+				df = df.select(pl.lit(group).alias("group_label"), pl.all())
 			frames.append(df)
-		out = pd.concat(frames, ignore_index=True)
-		return dcc.send_data_frame(out.to_csv, "region_scores.csv", index=False)
+		if not frames:
+			return no_update
+		out = pl.concat(frames, how="diagonal_relaxed")
+		return dcc.send_string(out.write_csv(), "region_scores.csv")
 
 	@app.callback(
 		Output("geometry-store", "data", allow_duplicate=True),
@@ -846,7 +851,7 @@ def register_callbacks(app) -> None:
 		if not contents:
 			return no_update, "Choose a scores CSV to load."
 		try:
-			df = pd.read_csv(io.BytesIO(_decode_upload(contents)))
+			df = pl.read_csv(io.BytesIO(_decode_upload(contents)), infer_schema_length=None)
 			score_cols = set(figure.SCORE_VALUE_COLUMN.values())
 			if "Region ID" not in df.columns or score_cols.isdisjoint(df.columns):
 				raise ValueError(

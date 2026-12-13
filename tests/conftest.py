@@ -5,14 +5,14 @@ never touches the network (Allen Institute downloads are mocked or avoided).
 """
 
 import numpy as np
-import pandas as pd
+import polars as pl
 import pytest
 
 
 @pytest.fixture
-def structure_df() -> pd.DataFrame:
+def structure_df() -> pl.DataFrame:
 	"""Minimal Allen ontology table, shaped like BrainGlobeAtlas.structure_df."""
-	return pd.DataFrame(
+	return pl.DataFrame(
 		[
 			{
 				"id": 315,
@@ -49,14 +49,14 @@ def synthetic_volume() -> np.ndarray:
 
 
 @pytest.fixture
-def region_by_subject() -> pd.DataFrame:
+def region_by_subject() -> pl.DataFrame:
 	"""Hand-built per-animal/per-region counts (output of
-	compute_animal_region_counts) with known aggregate scores.
+	QuintLoader) with known aggregate scores.
 
 	Region 315: objects_total=30, area mean=100, 2/3 animals positive.
 	Region 672: objects_total=10, area mean=50,  2/3 animals positive.
 	"""
-	return pd.DataFrame(
+	return pl.DataFrame(
 		[
 			{
 				"animal": "A1",
@@ -109,7 +109,7 @@ def _write_quint_csv(path, region_rows):
 
 	region_rows: list of (region_id, region_name, object_count, region_area).
 	Always includes background (0) and root (997) rows to verify
-	load_refatlas_regions retains them (GeoBrain no longer excludes any
+	QuintLoader keeps them (GeoBrain no longer excludes any
 	region by ID; see issue #40).
 	"""
 	header = "Region ID;Region name;Object count;Region area"
@@ -124,7 +124,7 @@ def quint_dir(tmp_path):
 	"""Directory of synthetic QUINT exports for 4 animals across 2 groups.
 
 	Animal A1 has region 315 split into two rows (4 + 6) to exercise the
-	per-animal summation in compute_animal_region_counts.
+	per-animal summation in QuintLoader / from_table().
 	"""
 	data = tmp_path / "quint"
 	data.mkdir()
@@ -199,9 +199,9 @@ def sample_geojson() -> dict:
 
 
 @pytest.fixture
-def score_df() -> pd.DataFrame:
+def score_df() -> pl.DataFrame:
 	"""Region-level score table aligned with sample_geojson."""
-	return pd.DataFrame(
+	return pl.DataFrame(
 		{
 			"Region ID": [315, 672],
 			"Region name": ["Isocortex", "Caudoputamen"],

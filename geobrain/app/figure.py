@@ -84,7 +84,7 @@ def build_slice_geometry(
 	"""
 	sx, sy = (1.0, 1.0) if voxel_size_um is None else pixel_scale(orientation, voxel_size_um)
 
-	id2row = structure_df.set_index("id").to_dict(orient="index")
+	id2row = {row["id"]: row for row in structure_df.iter_rows(named=True)}
 	by_slice: dict[str, list[dict[str, Any]]] = {}
 	slices_meta: list[dict[str, Any]] = []
 	dims: dict[str, int] = {"w": 0, "h": 0}

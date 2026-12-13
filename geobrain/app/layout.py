@@ -1,5 +1,6 @@
 import dash_mantine_components as dmc
 import plotly.express as px
+import polars as pl
 from dash import dcc, html
 
 from geobrain.app.figure import SCORE_VALUE_COLUMN
@@ -132,19 +133,20 @@ def species_options(catalog):
 
 def atlas_options(catalog, species):
 	"""Select options for the atlases (name without resolution) of one species."""
-	atlases = catalog.loc[catalog["species"] == species, "atlas"].unique()
+	atlases = catalog.filter(pl.col("species") == species)["atlas"].unique()
 	return [{"label": a, "value": a} for a in sorted(atlases)]
 
 
 def resolution_options(catalog, atlas):
 	"""Select options for one atlas's resolutions; values are full atlas names."""
-	rows = catalog[catalog["atlas"] == atlas]
+	rows = catalog.filter(pl.col("atlas") == atlas)
 	return [
 		{
-			"label": f"{row.resolution_um:g} µm" + (" (downloaded)" if row.downloaded else ""),
-			"value": row.name,
+			"label": f"{row['resolution_um']:g} µm"
+			+ (" (downloaded)" if row["downloaded"] else ""),
+			"value": row["name"],
 		}
-		for row in rows.itertuples(index=False)
+		for row in rows.iter_rows(named=True)
 	]
 
 

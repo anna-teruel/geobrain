@@ -1,133 +1,31 @@
 """
-Region-level score tables from QUINT *_RefAtlasRegions.csv exports.
+Region-level scores computed from the score input table (see geobrain.io.SCORE_INPUT).
 """
 
-import glob
 import os
 from collections.abc import Callable
 from typing import ClassVar
 
-import pandas as pd
-from pandas.api.typing import DataFrameGroupBy
-from scipy.stats import zscore
+import polars as pl
 
+from geobrain.io import load_quantification
 from geobrain.metadata import MetadataConfig
 from geobrain.types import ReferenceMode, RelAbundanceMethod, ScoreName
-
-
-def find_animal_id(filename: str) -> str:
-	"""
-	Extract the animal identifier from a QUINT region CSV filename.
-
-	Args:
-	    filename: Basename or full path to a QUINT
-	                   *_RefAtlasRegions.csv file.
-
-	Returns:
-	    Collapsed animal ID string.
-	"""
-	base = os.path.basename(filename)
-	base = base.split("_RefAtlasRegions")[0]
-
-	return base.split("-")[0]
-
-
-def load_refatlas_regions(
-	data_dir: str,
-	sep: str = ";",
-	col_id: str = "Region ID",
-	col_name: str = "Region name",
-	col_count: str = "Object count",
-	col_area: str = "Region area",
-) -> pd.DataFrame:
-	"""
-	Load and concatenate QUINT *_RefAtlasRegions.csv files from a directory.
-
-	Args:
-	    data_dir: Folder containing QUINT *_RefAtlasRegions.csv exports.
-	    sep: CSV separator used by QUINT exports (often ';').
-	    col_id: Column name for the Allen region ID.
-	    col_name: Column name for the region name.
-	    col_count: Column name for the object count.
-	    col_area: Column name for the region area (typically in squared pixels).
-
-	Returns:
-	    Long-format table with columns
-	    [col_id, col_name, col_count, col_area, 'animal'].
-
-	Raises:
-	    FileNotFoundError: If no matching files exist in data_dir.
-	"""
-	files = sorted(glob.glob(os.path.join(data_dir, "*_RefAtlasRegions.csv")))
-	if not files:
-		raise FileNotFoundError(f"No *_RefAtlasRegions.csv files found in: {data_dir}")
-
-	out = []
-	for file in files:
-		# The C parser is much faster; only multi-char/regex separators need "python".
-		df = pd.read_csv(file, sep=sep, engine="c" if len(sep) == 1 else "python")[
-			[col_id, col_name, col_count, col_area]
-		].copy()
-		df["animal"] = find_animal_id(file)
-		df[col_id] = pd.to_numeric(df[col_id], errors="coerce").astype("Int64")
-		df[col_count] = pd.to_numeric(df[col_count], errors="coerce").fillna(0)
-		df[col_area] = pd.to_numeric(df[col_area], errors="coerce").fillna(0)
-
-		out.append(df)
-	return pd.concat(out, ignore_index=True)
-
-
-def compute_animal_region_counts(
-	df: pd.DataFrame,
-	col_id: str = "Region ID",
-	col_name: str = "Region name",
-	col_count: str = "Object count",
-	col_area: str = "Region area",
-) -> pd.DataFrame:
-	"""
-	Collapse raw QUINT rows into per-animal, per-region object counts.
-
-	In QUINT exports, the same brain region may appear multiple times for a
-	given animal. For example, when a region is subdivided into anatomical
-	subregions such as parts of CA1 (cornu ammonis). This function aggregates
-	those rows so that each animal–region pair has a single value representing the
-	total number of detected objects. For downstream analysis, having one value per
-	animal and region is required.
-
-	Args:
-	    df: Output of load_refatlas_regions().
-	    col_id: Region ID column.
-	    col_name: Region name column.
-	    col_count: Object count column.
-	    col_area: Region area column.
-
-	Returns:
-	    DataFrame with columns: [animal, col_id, col_name, objects, region_area]
-	    where 'objects' is the summed count and 'region_area' the mean area
-	    per (animal, region).
-	"""
-	return (
-		df.groupby(["animal", col_id, col_name], dropna=True)
-		.agg(
-			objects=(col_count, "sum"),
-			region_area=(col_area, "mean"),
-		)
-		.reset_index()
-	)
 
 
 class Scorer:
 	"""
 	Compute region-level scores from a per-animal, per-region table.
 
-	A Scorer is bound to one table, optionally restricted to one group) and
+	A Scorer is bound to one table, optionally restricted to one group, and
 	to the settings shared by every score. Each score is a method, and
 	AVAILABLE_SCORES maps the public score names to those methods.
 
 	Args:
-	    region_by_subject : pd.DataFrame
+	    region_by_subject : pl.DataFrame
 	        Per-animal, per-region table with 'animal', 'objects' and
-	        'region_area' columns.
+	        'region_area' columns, usually the score input table returned
+	        by a loader (see geobrain.io.SCORE_INPUT).
 	    col_id : str, default="Region ID"
 	        Column containing Allen structure IDs.
 	    col_name : str, default="Region name"
@@ -145,7 +43,7 @@ class Scorer:
 
 	def __init__(
 		self,
-		region_by_subject: pd.DataFrame,
+		region_by_subject: pl.DataFrame,
 		col_id: str = "Region ID",
 		col_name: str = "Region name",
 		rel_abundance_method: RelAbundanceMethod = "within",
@@ -157,12 +55,16 @@ class Scorer:
 		self.rel_abundance_method = rel_abundance_method
 		self.reference_stats = reference_stats
 
-	def _by_region(self, df: pd.DataFrame | None = None) -> DataFrameGroupBy:
-		"""Group the per-animal table (or df) by region."""
+	def _per_region(self, *aggs: pl.Expr, df: pl.DataFrame | None = None) -> pl.DataFrame:
+		"""
+		Aggregate the per-animal table (or df) to one row per region, sorted
+		by region. Rows without a region ID or name are left out.
+		"""
 		df = self.region_by_subject if df is None else df
-		return df.groupby([self.col_id, self.col_name], dropna=True)
+		keys = [self.col_id, self.col_name]
+		return df.drop_nulls(keys).group_by(keys).agg(*aggs).sort(keys)
 
-	def region_counts(self) -> pd.DataFrame:
+	def region_counts(self) -> pl.DataFrame:
 		"""
 		Aggregate per-animal counts into one row per region.
 
@@ -174,19 +76,15 @@ class Scorer:
 		    DataFrame with columns:
 		        [col_id, col_name, objects_total, n_animals]
 		"""
-		return (
-			self._by_region()
-			.agg(
-				objects_total=("objects", "sum"),
-				n_animals=("animal", "nunique"),
-			)
-			.reset_index()
+		return self._per_region(
+			pl.col("objects").sum().alias("objects_total"),
+			pl.col("animal").n_unique().cast(pl.Int64).alias("n_animals"),
 		)
 
 	@classmethod
 	def compute_reference_stats(
 		cls,
-		region_by_subject: pd.DataFrame,
+		region_by_subject: pl.DataFrame,
 		col_id: str = "Region ID",
 		col_name: str = "Region name",
 	) -> dict[str, float]:
@@ -224,7 +122,7 @@ class Scorer:
 			"n_regions_reference": int(len(region_totals)),
 		}
 
-	def relative_abundance(self) -> pd.DataFrame:
+	def relative_abundance(self) -> pl.DataFrame:
 		"""
 		Compute region-level relative abundance of objects across animals.
 
@@ -259,13 +157,13 @@ class Scorer:
 		region_abundance = self.region_counts()
 		method = self.rel_abundance_method
 
+		totals = pl.col("objects_total")
+
 		if method == "within":
-			region_abundance["relative_abundance_z"] = zscore(
-				region_abundance["objects_total"],
-				ddof=0,
-				nan_policy="omit",
+			region_abundance = region_abundance.with_columns(
+				relative_abundance_z=(totals - totals.mean()) / totals.std(ddof=0),
+				rel_abundance_method=pl.lit("within"),
 			)
-			region_abundance["rel_abundance_method"] = "within"
 
 		elif method == "reference":
 			if self.reference_stats is None:
@@ -277,19 +175,19 @@ class Scorer:
 			if ref_std == 0:
 				raise ValueError("reference_std is 0; cannot compute z-scores.")
 
-			region_abundance["relative_abundance_z"] = (
-				region_abundance["objects_total"] - ref_mean
-			) / ref_std
-			region_abundance["rel_abundance_method"] = "reference"
-			region_abundance["reference_mean"] = ref_mean
-			region_abundance["reference_std"] = ref_std
+			region_abundance = region_abundance.with_columns(
+				relative_abundance_z=(totals - ref_mean) / ref_std,
+				rel_abundance_method=pl.lit("reference"),
+				reference_mean=pl.lit(ref_mean),
+				reference_std=pl.lit(ref_std),
+			)
 
 		else:
 			raise ValueError("method must be one of {'within', 'reference'}.")
 
 		return region_abundance
 
-	def frequency(self) -> pd.DataFrame:
+	def frequency(self) -> pl.DataFrame:
 		"""
 		Compute region-level frequency (consistency) of object presence across animals.
 
@@ -306,24 +204,22 @@ class Scorer:
 		        - total_animals: Total number of animals in the dataset
 		        - frequency: Fraction of animals with objects > 0
 		"""
-		total_animals = int(self.region_by_subject["animal"].nunique())
+		total_animals = self.region_by_subject["animal"].n_unique()
 
-		region_freq = (
-			self._by_region(self.region_by_subject.assign(has_objects=lambda d: d["objects"] > 0))
-			.agg(n_true_animals=("has_objects", "sum"))
-			.reset_index()
+		region_freq = self._per_region(
+			(pl.col("objects") > 0).sum().cast(pl.Int64).alias("n_true_animals")
+		).with_columns(
+			total_animals=pl.lit(total_animals, pl.Int64),
+			frequency=pl.col("n_true_animals") / total_animals,
 		)
 
-		region_freq["n_true_animals"] = region_freq["n_true_animals"].astype(int)
-		region_freq["total_animals"] = total_animals
-		region_freq["frequency"] = region_freq["n_true_animals"] / total_animals
-
-		return region_freq.sort_values(
+		return region_freq.sort(
 			["frequency", "n_true_animals", self.col_name],
-			ascending=[False, False, True],
-		).reset_index(drop=True)
+			descending=[True, True, False],
+			maintain_order=True,
+		)
 
-	def density(self) -> pd.DataFrame:
+	def density(self) -> pl.DataFrame:
 		"""
 		Compute region-level object density across animals.
 
@@ -346,22 +242,17 @@ class Scorer:
 		        - n_animals
 		        - density (NA when no animal has a positive area)
 		"""
-		df = self.region_by_subject
-		area = df["region_area"]
-		per_animal = df.assign(_density=(df["objects"] / area).where(area > 0))
-		return (
-			self._by_region(per_animal)
-			.agg(
-				objects_total=("objects", "sum"),
-				area_total=("region_area", "sum"),
-				n_animals=("animal", "nunique"),
-				density=("_density", "mean"),
-			)
-			.reset_index()
+		area = pl.col("region_area")
+		per_animal_density = pl.when(area > 0).then(pl.col("objects") / area)
+		return self._per_region(
+			pl.col("objects").sum().alias("objects_total"),
+			area.sum().alias("area_total"),
+			pl.col("animal").n_unique().cast(pl.Int64).alias("n_animals"),
+			per_animal_density.mean().alias("density"),
 		)
 
 	# In the class body, these names are the methods defined just above.
-	AVAILABLE_SCORES: ClassVar[dict[ScoreName, Callable[["Scorer"], pd.DataFrame]]] = {
+	AVAILABLE_SCORES: ClassVar[dict[ScoreName, Callable[["Scorer"], pl.DataFrame]]] = {
 		"rel_abundance": relative_abundance,
 		"frequency": frequency,
 		"density": density,
@@ -383,7 +274,7 @@ class Scorer:
 			raise ValueError(f"Unknown score(s): {invalid}. Available scores: {available}")
 		return list(scores)
 
-	def compute(self, scores: list[ScoreName] | None = None) -> pd.DataFrame:
+	def compute(self, scores: list[ScoreName] | None = None) -> pl.DataFrame:
 		"""
 		Compute the selected scores and merge them into one table.
 
@@ -393,7 +284,7 @@ class Scorer:
 		        are computed.
 
 		Returns:
-		    pd.DataFrame
+		    pl.DataFrame
 		        One row per region and the columns of every requested score.
 		        Columns shared between scores are taken from the first score
 		        that produces them.
@@ -406,22 +297,25 @@ class Scorer:
 
 			cols_to_add = [c for c in score_df.columns if c not in result_df.columns]
 
-			result_df = result_df.merge(
-				score_df[[self.col_id] + cols_to_add],
+			result_df = result_df.join(
+				score_df.select(self.col_id, *cols_to_add),
 				on=self.col_id,
-				how="outer",
+				how="full",
+				coalesce=True,
 			)
 
+		if len(scores) > 1:
+			result_df = result_df.sort(self.col_id)
 		return result_df
 
 
 def _reference_rows(
-	region_by_subject: pd.DataFrame,
+	region_by_subject: pl.DataFrame,
 	grouped: bool,
 	reference_mode: ReferenceMode,
 	reference_group: str | list[str] | None,
 	group_name_sep: str,
-) -> pd.DataFrame:
+) -> pl.DataFrame:
 	"""
 	Select the rows that define the reference population for relative abundance.
 
@@ -440,8 +334,8 @@ def _reference_rows(
 	if isinstance(reference_group, list):
 		reference_group = group_name_sep.join(map(str, reference_group))
 
-	ref_df = region_by_subject[region_by_subject["group_label"] == reference_group]
-	if ref_df.empty:
+	ref_df = region_by_subject.filter(pl.col("group_label") == reference_group)
+	if ref_df.is_empty():
 		raise ValueError(f"No rows found for reference_group='{reference_group}'.")
 	return ref_df
 
@@ -454,6 +348,7 @@ def score_table(
 	col_name: str = "Region name",
 	col_count: str = "Object count",
 	col_area: str = "Region area",
+	pixel_size_um: float | None = None,
 	metadata_path: str | None = None,
 	metadata_sep: str | None = None,
 	animal_col: str = "animal",
@@ -462,14 +357,13 @@ def score_table(
 	rel_abundance_method: RelAbundanceMethod = "within",
 	reference_mode: ReferenceMode = "pooled",
 	reference_group: str | list[str] | None = None,
-) -> pd.DataFrame:
+) -> pl.DataFrame:
 	"""
 	Compute region-level score tables from QUINT exports.
 
-	This function loads QUINT ``*_RefAtlasRegions.csv`` files, aggregates
-	object counts per animal and region, optionally merges metadata, and
-	computes one or more region-level scores. It does not save anything to
-	disk.
+	This function loads QUINT ``*_RefAtlasRegions.csv`` files with
+	geobrain.io.QuintLoader, optionally merges metadata, and computes one or
+	more region-level scores. It does not save anything to disk.
 
 	Args:
 	    data_dir : str
@@ -479,13 +373,16 @@ def score_table(
 	    sep : str, default=";"
 	        CSV separator used by QUINT exports.
 	    col_id : str, default="Region ID"
-	        Column containing Allen structure IDs.
+	        Region ID column in the QUINT files.
 	    col_name : str, default="Region name"
-	        Column containing region names.
+	        Region name column in the QUINT files.
 	    col_count : str, default="Object count"
-	        Column containing object counts.
+	        Object count column in the QUINT files.
 	    col_area : str, default="Region area"
-	        Column containing region area.
+	        Region area column in the QUINT files (px²).
+	    pixel_size_um : float | None, default=None
+	        Image pixel size in µm. If given, region areas are converted to
+	        mm²; otherwise they stay in px² (see geobrain.io.QuintLoader).
 	    metadata_path : str | None, default=None
 	        Optional metadata CSV.
 	    metadata_sep : str | None, default=None
@@ -517,10 +414,12 @@ def score_table(
 	        list in the same order as ``group_col``.
 
 	Returns:
-	    pd.DataFrame
+	    pl.DataFrame
 	        Region-level score table. If grouping is used, results for all
 	        groups are concatenated into a single table with group identity
-	        stored in the ``group_label`` column.
+	        stored in the ``group_label`` column. The ``area_unit`` column
+	        gives the unit of the region areas used for density ("px2" or
+	        "mm2").
 
 	Raises:
 	    ValueError
@@ -532,22 +431,17 @@ def score_table(
 	    KeyError
 	        If required metadata or grouping columns are missing.
 	"""
-	df = load_refatlas_regions(
-		data_dir=data_dir,
+	region_by_subject = load_quantification(
+		data_dir,
+		source_software="QUINT",
 		sep=sep,
+		pixel_size_um=pixel_size_um,
 		col_id=col_id,
 		col_name=col_name,
 		col_count=col_count,
 		col_area=col_area,
 	)
-
-	region_by_subject = compute_animal_region_counts(
-		df,
-		col_id=col_id,
-		col_name=col_name,
-		col_count=col_count,
-		col_area=col_area,
-	)
+	area_unit = region_by_subject["area_unit"][0]
 
 	metadata = MetadataConfig(
 		metadata_path=metadata_path,
@@ -570,30 +464,31 @@ def score_table(
 			reference_group=reference_group,
 			group_name_sep=group_name_sep,
 		)
-		reference_stats = Scorer.compute_reference_stats(ref_df, col_id=col_id, col_name=col_name)
+		reference_stats = Scorer.compute_reference_stats(ref_df)
 
-	def score(df: pd.DataFrame) -> pd.DataFrame:
+	def score(df: pl.DataFrame) -> pl.DataFrame:
 		return Scorer(
 			df,
-			col_id=col_id,
-			col_name=col_name,
 			rel_abundance_method=rel_abundance_method,
 			reference_stats=reference_stats,
 		).compute(scores)
 
 	if group_cols is None:
-		return score(region_by_subject)
+		result = score(region_by_subject)
+	else:
+		groups = region_by_subject.partition_by("group_label", as_dict=True)
+		result = pl.concat(
+			[
+				score(groups[key]).select(pl.lit(key[0]).alias("group_label"), pl.all())
+				for key in sorted(groups)
+			],
+			how="diagonal_relaxed",
+		)
 
-	group_score_tables = []
-	for group, sub_df in region_by_subject.groupby("group_label", dropna=False):
-		group_score_df = score(sub_df)
-		group_score_df.insert(0, "group_label", str(group))
-		group_score_tables.append(group_score_df)
-
-	return pd.concat(group_score_tables, ignore_index=True)
+	return result.with_columns(area_unit=pl.lit(area_unit))
 
 
-def save_scores(data_dir: str, out_path: str, **score_table_kwargs) -> pd.DataFrame:
+def save_scores(data_dir: str, out_path: str, **score_table_kwargs) -> pl.DataFrame:
 	"""
 	Compute region-level score tables with score_table() and save them as CSV.
 
@@ -607,11 +502,11 @@ def save_scores(data_dir: str, out_path: str, **score_table_kwargs) -> pd.DataFr
 	        metadata_path, group_col, rel_abundance_method, ...).
 
 	Returns:
-	    pd.DataFrame
+	    pl.DataFrame
 	        The table that was saved, as returned by score_table().
 	"""
 	results = score_table(data_dir=data_dir, **score_table_kwargs)
 
 	os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
-	results.to_csv(out_path, index=False)
+	results.write_csv(out_path)
 	return results
