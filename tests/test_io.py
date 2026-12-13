@@ -3,8 +3,9 @@
 import json
 import os
 
-import pandas as pd
 import plotly.graph_objects as go
+import polars as pl
+from polars.testing import assert_frame_equal
 import pytest
 
 import geobrain.io as geobrain_io
@@ -22,11 +23,11 @@ from geobrain.io import (
 
 
 def test_load_score_roundtrip(tmp_path):
-	src = pd.DataFrame({"Region ID": [315, 672], "density": [0.3, 0.2]})
+	src = pl.DataFrame({"Region ID": [315, 672], "density": [0.3, 0.2]})
 	path = tmp_path / "scores.csv"
-	src.to_csv(path, index=False)
+	src.write_csv(path)
 	out = load_score(str(path))
-	pd.testing.assert_frame_equal(out, src)
+	assert_frame_equal(out, src)
 
 
 def test_load_geojson_roundtrip(tmp_path, sample_geojson):
@@ -69,7 +70,9 @@ def test_save_figure_image(tmp_path):
 
 
 def _raw(**overrides):
-	"""Small table using shared column names, one row per (animal, region)."""
+	"""Small table using shared column names, one row per (animal, region).
+
+	Built with strict=False so a test can put text in a number column."""
 	data = {
 		"animal": ["A1", "A1", "A2"],
 		"Region ID": [315, 672, 315],
@@ -78,19 +81,25 @@ def _raw(**overrides):
 		"region_area": [2.0, 1.0, 2.5],
 	}
 	data.update(overrides)
-	return pd.DataFrame(data)
+	return pl.DataFrame(data, strict=False)
 
 
 def test_from_table_returns_shared_columns_in_order():
 	out = from_table(_raw(), area_unit="mm2")
 	assert list(out.columns) == list(SCORE_INPUT)
 	assert set(out["area_unit"]) == {"mm2"}
-	assert str(out["Region ID"].dtype) == "Int64"
+	assert out.schema["Region ID"] == pl.Int64
 	validate_quantification(out)
 
 
+def test_from_table_accepts_pandas():
+	out = from_table(_raw().to_pandas(), area_unit="mm2")
+	assert isinstance(out, pl.DataFrame)
+	assert_frame_equal(out, from_table(_raw(), area_unit="mm2"))
+
+
 def test_from_table_renames_with_column_map_and_drops_extra_columns():
-	raw = pd.DataFrame(
+	raw = pl.DataFrame(
 		{
 			"mouse": ["M1"],
 			"id": [382],
@@ -112,8 +121,8 @@ def test_from_table_renames_with_column_map_and_drops_extra_columns():
 		},
 	)
 	assert list(out.columns) == list(SCORE_INPUT)
-	assert out.iloc[0]["animal"] == "M1"
-	assert out.iloc[0]["objects"] == 5
+	assert out.row(0, named=True)["animal"] == "M1"
+	assert out.row(0, named=True)["objects"] == 5
 
 
 def test_from_table_sums_counts_and_averages_area_per_animal_region():
@@ -124,7 +133,7 @@ def test_from_table_sums_counts_and_averages_area_per_animal_region():
 		region_area=[2.0, 4.0, 1.0],
 	)
 	out = from_table(raw, area_unit="mm2")
-	row = out[out["Region ID"] == 315].iloc[0]
+	row = out.filter(pl.col("Region ID") == 315).row(0, named=True)
 	assert row["objects"] == 10
 	assert row["region_area"] == pytest.approx(3.0)
 	assert len(out) == 2
@@ -140,7 +149,7 @@ def test_from_table_matches_compute_animal_region_counts(quint_dir):
 		area_unit="px2",
 		column_map={"objects": "Object count", "region_area": "Region area"},
 	)
-	pd.testing.assert_frame_equal(out.drop(columns="area_unit"), expected)
+	assert_frame_equal(out.drop("area_unit"), expected)
 
 
 def test_from_table_keeps_hemispheres_separate_and_normalizes_labels():
@@ -166,8 +175,8 @@ def test_from_table_keeps_hemispheres_separate_and_normalizes_labels():
 def test_from_table_allows_missing_hemisphere_and_area():
 	raw = _raw(hemisphere=["left", None, ""], region_area=[1.0, None, None])
 	out = from_table(raw, area_unit="mm3")
-	assert out["hemisphere"].isna().sum() == 2
-	assert out["region_area"].isna().sum() == 2
+	assert out["hemisphere"].null_count() == 2
+	assert out["region_area"].null_count() == 2
 	validate_quantification(out)
 
 
@@ -194,7 +203,7 @@ def test_from_table_rejects_bad_arguments(kwargs, message):
 @pytest.mark.parametrize(
 	"raw, message",
 	[
-		(_raw().drop(columns="region_area"), r"Missing column\(s\) \['region_area'\]"),
+		(_raw().drop("region_area"), r"Missing column\(s\) \['region_area'\]"),
 		(_raw(objects=[1, "many", 3]), "'objects' must be int or float"),
 		(_raw(**{"Region ID": [315.5, 672, 315]}), "must be int"),
 		(_raw(objects=[1, None, 3]), "'objects' has missing"),
@@ -214,15 +223,23 @@ def test_from_table_rejects_bad_data(raw, message):
 
 def test_validate_quantification_rejects_mixed_units():
 	out = from_table(_raw(), area_unit="mm2")
-	out.loc[0, "area_unit"] = "px2"
+	out = out.with_columns(
+		area_unit=pl.when(pl.int_range(pl.len()) == 0).then(pl.lit("px2")).otherwise("area_unit")
+	)
 	with pytest.raises(ValueError, match="different units"):
 		validate_quantification(out)
 
 
 def test_validate_quantification_rejects_non_integer_region_id():
 	out = from_table(_raw(), area_unit="mm2")
-	out["Region ID"] = out["Region ID"].astype(float)
+	out = out.with_columns(pl.col("Region ID").cast(pl.Float64))
 	with pytest.raises(ValueError, match="must be int"):
+		validate_quantification(out)
+
+
+def test_validate_quantification_rejects_pandas():
+	out = from_table(_raw(), area_unit="mm2").to_pandas()
+	with pytest.raises(TypeError, match="polars DataFrame"):
 		validate_quantification(out)
 
 

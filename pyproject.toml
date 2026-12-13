@@ -27,7 +27,6 @@ dependencies = [
     "kaleido",
     "numpy",
     "plotly",
-    "pandas",
     "scipy",
     "rasterio",
     "shapely",
@@ -40,6 +39,7 @@ dependencies = [
     "tqdm",
     "brainglobe-atlasapi>=3.0.2",
     "pydantic>=2",
+    "polars>=2.2.0",
 ]
 
     [project.urls]

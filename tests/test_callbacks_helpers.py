@@ -5,7 +5,7 @@ filename building, score-store normalization, GeoJSON serialization, slider
 config) directly, with no Dash app or callback context involved.
 """
 
-import pandas as pd
+import polars as pl
 import pytest
 
 from geobrain.app import callbacks as cb
@@ -113,10 +113,10 @@ def test_slice_filename_falls_back_to_index_without_coordinate():
 # --------------------------------------------------------------------------- #
 def test_scores_to_store_dict_input_adds_combined_mean():
 	groups = {
-		"control": pd.DataFrame(
+		"control": pl.DataFrame(
 			{"Region ID": [315], "Region name": ["Isocortex"], "density": [0.2]}
 		),
-		"treated": pd.DataFrame(
+		"treated": pl.DataFrame(
 			{"Region ID": [315], "Region name": ["Isocortex"], "density": [0.4]}
 		),
 	}
@@ -129,14 +129,14 @@ def test_scores_to_store_dict_input_adds_combined_mean():
 
 
 def test_scores_to_store_single_dataframe_no_groups():
-	df = pd.DataFrame({"Region ID": [315], "Region name": ["Isocortex"], "density": [0.2]})
+	df = pl.DataFrame({"Region ID": [315], "Region name": ["Isocortex"], "density": [0.2]})
 	store = cb._scores_to_store(df)
 	assert list(store) == ["All"]
 	assert cb.COMBINED_GROUP_LABEL not in store
 
 
 def test_scores_to_store_dataframe_with_group_label_splits_and_combines():
-	df = pd.DataFrame(
+	df = pl.DataFrame(
 		{
 			"group_label": ["control", "treated"],
 			"Region ID": [315, 315],
@@ -151,7 +151,7 @@ def test_scores_to_store_dataframe_with_group_label_splits_and_combines():
 
 
 def test_scores_to_store_single_group_label_no_combined():
-	df = pd.DataFrame(
+	df = pl.DataFrame(
 		{
 			"group_label": ["control"],
 			"Region ID": [315],
@@ -162,6 +162,22 @@ def test_scores_to_store_single_group_label_no_combined():
 	store = cb._scores_to_store(df)
 	assert list(store) == ["control"]
 	assert cb.COMBINED_GROUP_LABEL not in store
+
+
+def test_scores_to_store_nan_is_none_and_skipped_in_mean():
+	# NaN isn't valid JSON, so the store must hold None; the combined mean
+	# skips it instead of becoming NaN.
+	df = pl.DataFrame(
+		{
+			"group_label": ["control", "treated"],
+			"Region ID": [315, 315],
+			"Region name": ["Isocortex", "Isocortex"],
+			"relative_abundance_z": [float("nan"), 0.5],
+		}
+	)
+	store = cb._scores_to_store(df)
+	assert store["control"][0]["relative_abundance_z"] is None
+	assert store[cb.COMBINED_GROUP_LABEL][0]["relative_abundance_z"] == pytest.approx(0.5)
 
 
 # --------------------------------------------------------------------------- #

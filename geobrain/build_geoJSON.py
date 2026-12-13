@@ -7,7 +7,7 @@ import os
 from typing import Literal
 
 import numpy as np
-import pandas as pd
+import polars as pl
 from rasterio.features import shapes
 from scipy.ndimage import gaussian_filter
 from shapely.affinity import scale as scale_geometry
@@ -413,7 +413,7 @@ def scale_cartesian_to_lonlat(
 
 def build_geojson(
 	volume: np.ndarray,
-	structure_df: pd.DataFrame,
+	structure_df: pl.DataFrame,
 	orientation: str,
 	resolution_um: float = 25,
 	species: str = "mouse",
@@ -455,7 +455,7 @@ def build_geojson(
 	Args:
 	    volume : np.ndarray
 	        3D Allen CCF annotation volume containing integer structure IDs.
-	    structure_df : pd.DataFrame
+	    structure_df : pl.DataFrame
 	        Ontology table, e.g. ``BrainGlobeAtlas.structure_df`` from ``load_atlas()``.
 	    orientation : {"coronal", "sagittal", "horizontal"}
 	        Slice orientation used when extracting 2D views from the volume.
@@ -589,7 +589,7 @@ def build_geojson(
 			species=species,
 		)
 
-	id2row = structure_df.set_index("id").to_dict(orient="index")
+	id2row = {row["id"]: row for row in structure_df.iter_rows(named=True)}
 	all_features: list[dict] = []
 
 	slices = slice_regions(

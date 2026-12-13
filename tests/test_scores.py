@@ -2,8 +2,9 @@
 
 import os
 
-import pandas as pd
+import polars as pl
 import pytest
+from polars.testing import assert_frame_equal
 
 from geobrain.scores import (
 	compute_animal_region_counts,
@@ -13,6 +14,7 @@ from geobrain.scores import (
 	score_table,
 	Scorer,
 )
+
 
 # --- filename parsing -------------------------------------------------------
 
@@ -37,7 +39,7 @@ def test_load_refatlas_regions_keeps_background_and_root(quint_dir):
 	# root/background aren't universal across atlases, so filtering is left
 	# to the caller instead of being hardcoded here.
 	df = load_refatlas_regions(quint_dir)
-	assert {0, 997}.issubset(set(df["Region ID"].dropna().tolist()))
+	assert {0, 997}.issubset(set(df["Region ID"].drop_nulls().to_list()))
 	assert "animal" in df.columns
 	assert set(df["animal"]) == {"A1", "A2", "A3", "A4"}
 
@@ -49,21 +51,34 @@ def test_load_refatlas_regions_no_files_raises(tmp_path):
 		load_refatlas_regions(str(empty))
 
 
+def test_load_refatlas_regions_multi_character_separator_raises(quint_dir):
+	with pytest.raises(ValueError, match="single character"):
+		load_refatlas_regions(quint_dir, sep=";;")
+
+
+def test_load_refatlas_regions_missing_column_names_the_file(tmp_path):
+	(tmp_path / "M7_RefAtlasRegions.csv").write_text(
+		"Region ID;Region name\n315;Isocortex\n", encoding="utf-8"
+	)
+	with pytest.raises(ValueError, match=r"\['Object count', 'Region area'\] not found in .*M7"):
+		load_refatlas_regions(str(tmp_path))
+
+
 # --- aggregation ------------------------------------------------------------
 
 
 def test_compute_animal_region_counts_sums_duplicates(quint_dir):
 	df = load_refatlas_regions(quint_dir)
 	rbs = compute_animal_region_counts(df)
-	a1_315 = rbs[(rbs["animal"] == "A1") & (rbs["Region ID"] == 315)]
+	a1_315 = rbs.filter((pl.col("animal") == "A1") & (pl.col("Region ID") == 315))
 	assert len(a1_315) == 1
 	# A1 had region 315 split into rows of 4 and 6 -> summed to 10.
-	assert a1_315["objects"].iloc[0] == 10
+	assert a1_315["objects"][0] == 10
 
 
 def test_region_counts(region_by_subject):
 	out = Scorer(region_by_subject).region_counts()
-	row_315 = out[out["Region ID"] == 315].iloc[0]
+	row_315 = out.filter(pl.col("Region ID") == 315).row(0, named=True)
 	assert row_315["objects_total"] == 30
 	assert row_315["n_animals"] == 3
 
@@ -114,7 +129,7 @@ def test_compute_reference_stats(region_by_subject):
 
 def test_compute_reference_stats_zero_std_raises():
 	# Single region -> population std is 0 -> cannot z-score.
-	df = pd.DataFrame(
+	df = pl.DataFrame(
 		[
 			{
 				"animal": "A1",
@@ -161,13 +176,13 @@ def test_density(region_by_subject):
 
 def test_density_does_not_grow_with_group_size():
 	row = {"Region ID": 1, "Region name": "R", "objects": 10, "region_area": 100.0}
-	one = pd.DataFrame([{**row, "animal": "A1"}])
-	two = pd.DataFrame([{**row, "animal": "A1"}, {**row, "animal": "A2"}])
-	assert Scorer(one).density()["density"].iloc[0] == Scorer(two).density()["density"].iloc[0]
+	one = pl.DataFrame([{**row, "animal": "A1"}])
+	two = pl.DataFrame([{**row, "animal": "A1"}, {**row, "animal": "A2"}])
+	assert Scorer(one).density()["density"][0] == Scorer(two).density()["density"][0]
 
 
 def test_density_skips_zero_area_animal():
-	df = pd.DataFrame(
+	df = pl.DataFrame(
 		[
 			{
 				"animal": "A1",
@@ -186,18 +201,18 @@ def test_density_skips_zero_area_animal():
 			{"animal": "A3", "Region ID": 1, "Region name": "R", "objects": 5, "region_area": 0.0},
 		]
 	)
-	assert Scorer(df).density()["density"].iloc[0] == pytest.approx(0.2)
+	assert Scorer(df).density()["density"][0] == pytest.approx(0.2)
 
 
 def test_density_zero_area_is_na():
-	df = pd.DataFrame(
+	df = pl.DataFrame(
 		[
 			{"animal": "A1", "Region ID": 1, "Region name": "Z", "objects": 5, "region_area": 0.0},
 			{"animal": "A2", "Region ID": 1, "Region name": "Z", "objects": 7, "region_area": 0.0},
 		]
 	)
 	out = Scorer(df).density()
-	assert pd.isna(out.loc[out["Region ID"] == 1, "density"].iloc[0])
+	assert out.filter(pl.col("Region ID") == 1)["density"][0] is None
 
 
 # --- Scorer ----------------------------------------------------------------
@@ -215,12 +230,12 @@ def test_scorer_compute_default_is_all_scores(region_by_subject):
 	out = Scorer(region_by_subject).compute()
 	for col in ("relative_abundance_z", "frequency", "density"):
 		assert col in out.columns
-	assert out["Region ID"].is_unique
+	assert out["Region ID"].is_unique().all()
 
 
 def test_scorer_compute_single_score_equals_method(region_by_subject):
 	scorer = Scorer(region_by_subject)
-	pd.testing.assert_frame_equal(scorer.compute(["frequency"]), scorer.frequency())
+	assert_frame_equal(scorer.compute(["frequency"]), scorer.frequency())
 
 
 def test_scorer_compute_does_not_duplicate_shared_columns(region_by_subject):
@@ -244,7 +259,7 @@ def test_score_table_ungrouped_has_all_score_columns(quint_dir):
 	for col in ("relative_abundance_z", "frequency", "density"):
 		assert col in out.columns
 	assert "group_label" not in out.columns
-	assert set(out["Region ID"].dropna()) == {0, 315, 672, 997}
+	assert set(out["Region ID"].drop_nulls()) == {0, 315, 672, 997}
 
 
 def test_score_table_keeps_per_region_n_animals(quint_dir):
@@ -316,8 +331,8 @@ def test_save_scores_writes_table_matching_score_table(quint_dir, tmp_path):
 	returned = save_scores(quint_dir, str(out_path), scores=["density"])
 
 	assert os.path.exists(out_path)
-	reloaded = pd.read_csv(out_path)
+	reloaded = pl.read_csv(out_path)
 	# The returned table equals score_table(), and the file is its serialization.
 	expected = score_table(quint_dir, scores=["density"])
-	pd.testing.assert_frame_equal(returned.reset_index(drop=True), expected.reset_index(drop=True))
-	assert set(reloaded["Region ID"].dropna()) == {0, 315, 672, 997}
+	assert_frame_equal(returned, expected)
+	assert_frame_equal(reloaded, returned)

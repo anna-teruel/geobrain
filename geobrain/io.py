@@ -13,8 +13,8 @@ import warnings
 from collections.abc import Callable
 from typing import get_args
 
-import pandas as pd
 import plotly.graph_objects as go
+import polars as pl
 
 from geobrain.brainglobe_atlas import BrainGlobeAtlas
 from geobrain.types import AreaUnit
@@ -57,7 +57,7 @@ def load_atlas(
 
 def load_score(
 	score_csv: str,
-) -> pd.DataFrame:
+) -> pl.DataFrame:
 	"""
 	Load a region-level score table.
 
@@ -66,11 +66,11 @@ def load_score(
 	        Path to a score table file.
 
 	Returns:
-	    pd.DataFrame
+	    pl.DataFrame
 	        Score dataframe containing all saved score columns.
 	"""
-	score_df = pd.read_csv(score_csv)
-	return score_df
+	# Infer column types from every row, not just the first 100.
+	return pl.read_csv(score_csv, infer_schema_length=None)
 
 
 def load_geojson(
@@ -152,16 +152,17 @@ _LOADER_COLUMNS = ("animal", "Region ID", "Region name", "objects", "region_area
 
 
 def from_table(
-	df: pd.DataFrame,
+	df: pl.DataFrame,
 	area_unit: AreaUnit,
 	column_map: dict[str, str] | None = None,
-) -> pd.DataFrame:
+) -> pl.DataFrame:
 	"""
 	Build the quantification table from a table a loader has read.
 
 	Every loader ends with this function. It:
 	    1. renames the columns given in column_map,
-	    2. converts the columns to their expected types,
+	    2. converts the columns to their expected types (objects stays int
+	       when every count is a whole number),
 	    3. drops rows without an animal, Region ID or Region name (with a
 	       warning),
 	    4. combines rows of the same animal, region and hemisphere: object
@@ -172,8 +173,8 @@ def from_table(
 	Columns that are not part of the quantification table are dropped.
 
 	Args:
-	    df : pd.DataFrame
-	        Table read by a loader.
+	    df : pl.DataFrame
+	        Table read by a loader. A pandas DataFrame is converted to polars.
 	    area_unit : {"mm2", "mm3", "px2"}
 	        Unit of the region area: mm2 for 2D sections, mm3 for 3D volumes,
 	        px2 when no pixel size is known.
@@ -184,7 +185,7 @@ def from_table(
 	        can be mapped too.
 
 	Returns:
-	    pd.DataFrame
+	    pl.DataFrame
 	        Columns: animal, Region ID, Region name, [hemisphere], objects,
 	        region_area, area_unit.
 
@@ -194,7 +195,7 @@ def from_table(
 	        values.
 
 	Example:
-	    >>> raw = pd.DataFrame(
+	    >>> raw = pl.DataFrame(
 	    ...     {
 	    ...         "mouse": ["M1", "M1"],
 	    ...         "Region ID": [382, 382],
@@ -208,23 +209,32 @@ def from_table(
 	    ...     area_unit="mm2",
 	    ...     column_map={"animal": "mouse", "objects": "cells", "region_area": "area"},
 	    ... )
-	      animal  Region ID Region name  objects  region_area area_unit
-	    0     M1        382         CA1       10          0.5       mm2
+	    shape: (1, 6)
+	    ┌────────┬───────────┬─────────────┬─────────┬─────────────┬───────────┐
+	    │ animal ┆ Region ID ┆ Region name ┆ objects ┆ region_area ┆ area_unit │
+	    │ ---    ┆ ---       ┆ ---         ┆ ---     ┆ ---         ┆ ---       │
+	    │ str    ┆ i64       ┆ str         ┆ f64     ┆ f64         ┆ str       │
+	    ╞════════╪═══════════╪═════════════╪═════════╪═════════════╪═══════════╡
+	    │ M1     ┆ 382       ┆ CA1         ┆ 10.0    ┆ 0.5         ┆ mm2       │
+	    └────────┴───────────┴─────────────┴─────────┴─────────────┴───────────┘
 	"""
 	if area_unit not in AREA_UNITS:
 		raise ValueError(f"Unknown area_unit {area_unit!r}. Expected one of {list(AREA_UNITS)}.")
+
+	if not isinstance(df, pl.DataFrame):
+		df = pl.from_pandas(df)
 
 	df = _rename_columns(df, column_map or {})
 	df = _convert_types(df)
 	df = _drop_incomplete_rows(df)
 	df = _combine_rows(df)
-	df["area_unit"] = area_unit
+	df = df.with_columns(area_unit=pl.lit(area_unit))
 
 	validate_quantification(df)
 	return df
 
 
-def validate_quantification(df: pd.DataFrame) -> None:
+def validate_quantification(df: pl.DataFrame) -> None:
 	"""
 	Check that df is a valid score input table (see SCORE_INPUT).
 
@@ -248,7 +258,7 @@ def validate_quantification(df: pd.DataFrame) -> None:
 	the loader didn't use from_table().
 
 	Args:
-	    df : pd.DataFrame
+	    df : pl.DataFrame
 	        Table to check.
 
 	Raises:
@@ -260,25 +270,28 @@ def validate_quantification(df: pd.DataFrame) -> None:
 	        not "left", "right" or missing; or an animal has more than one row
 	        for the same region and hemisphere.
 	"""
+	if not isinstance(df, pl.DataFrame):
+		raise TypeError(f"Expected a polars DataFrame, got {type(df).__name__}.")
+
 	missing = [col for col in SCORE_INPUT if col not in df.columns]
 	if missing:
 		raise ValueError(f"Missing column(s) {missing}.")
 
-	if not pd.api.types.is_integer_dtype(df["Region ID"]):
+	if not df.schema["Region ID"].is_integer():
 		raise ValueError("Column 'Region ID' must be int.")
 	for col in ("objects", "region_area"):
-		if not pd.api.types.is_numeric_dtype(df[col]):
+		if not df.schema[col].is_numeric():
 			raise ValueError(f"Column {col!r} must be int or float.")
 
 	for col in ("animal", "Region ID", "Region name", "objects"):
-		if df[col].isna().any():
+		if _has_missing(df[col]):
 			raise ValueError(f"Column {col!r} has missing values.")
 
 	for col in ("objects", "region_area"):
 		if (df[col] < 0).any():
 			raise ValueError(f"Column {col!r} has negative values.")
 
-	units = set(df["area_unit"])
+	units = set(df["area_unit"].to_list())
 	if len(units) != 1 or not units <= set(AREA_UNITS):
 		raise ValueError(
 			f"Column 'area_unit' must contain a single unit from {list(AREA_UNITS)}, got "
@@ -287,7 +300,7 @@ def validate_quantification(df: pd.DataFrame) -> None:
 
 	keys = ["animal", "Region ID"]
 	if "hemisphere" in df.columns:
-		unknown = set(df["hemisphere"].dropna()) - set(HEMISPHERES)
+		unknown = set(df["hemisphere"].drop_nulls().to_list()) - set(HEMISPHERES)
 		if unknown:
 			raise ValueError(
 				f"Column 'hemisphere' has unknown values {sorted(unknown)}. "
@@ -295,16 +308,21 @@ def validate_quantification(df: pd.DataFrame) -> None:
 			)
 		keys.append("hemisphere")
 
-	duplicated = df[df.duplicated(keys)]
-	if not duplicated.empty:
-		row = duplicated.iloc[0]
+	duplicated = df.filter(df.select(keys).is_duplicated())
+	if not duplicated.is_empty():
+		row = duplicated.row(0, named=True)
 		raise ValueError(
 			f"Animal {row['animal']!r} has more than one row for Region ID {row['Region ID']}. "
 			"Check that each Region ID has a single Region name."
 		)
 
 
-def _rename_columns(df: pd.DataFrame, column_map: dict[str, str]) -> pd.DataFrame:
+def _has_missing(values: pl.Series) -> bool:
+	"""True if values has nulls, or NaN in a float column."""
+	return values.null_count() > 0 or (values.dtype.is_float() and bool(values.is_nan().any()))
+
+
+def _rename_columns(df: pl.DataFrame, column_map: dict[str, str]) -> pl.DataFrame:
 	"""Rename to the quantification table's names and keep only its columns."""
 	allowed = [*_LOADER_COLUMNS, "hemisphere"]
 
@@ -316,7 +334,7 @@ def _rename_columns(df: pd.DataFrame, column_map: dict[str, str]) -> pd.DataFram
 	if not_in_df:
 		raise ValueError(f"Column(s) {not_in_df} from column_map are not in the table.")
 
-	df = df.rename(columns={source: name for name, source in column_map.items()})
+	df = df.rename({source: name for name, source in column_map.items()})
 
 	missing = [name for name in _LOADER_COLUMNS if name not in df.columns]
 	if missing:
@@ -325,36 +343,39 @@ def _rename_columns(df: pd.DataFrame, column_map: dict[str, str]) -> pd.DataFram
 			f"e.g. column_map={{{missing[0]!r}: '<column in your file>'}}."
 		)
 
-	return df[[name for name in allowed if name in df.columns]].copy()
+	return df.select(name for name in allowed if name in df.columns)
 
 
-def _convert_types(df: pd.DataFrame) -> pd.DataFrame:
+def _convert_types(df: pl.DataFrame) -> pl.DataFrame:
 	"""Convert columns to str, int and float, naming any bad values."""
-	df["animal"] = df["animal"].astype(str)
-	df["Region name"] = df["Region name"].astype(str)
-	df["Region ID"] = _to_int(df["Region ID"], "Region ID")
-	df["objects"] = _to_float(df["objects"], "objects")
-	df["region_area"] = _to_float(df["region_area"], "region_area")
+	df = df.with_columns(
+		pl.col("animal").cast(pl.String),
+		pl.col("Region name").cast(pl.String),
+		_to_int(df["Region ID"], "Region ID"),
+		_whole_as_int(_to_float(df["objects"], "objects")),
+		_to_float(df["region_area"], "region_area"),
+	)
 	if "hemisphere" in df.columns:
-		hemisphere = df["hemisphere"].astype(str).str.strip().str.lower()
-		df["hemisphere"] = hemisphere.mask(hemisphere == "")
+		hemisphere = pl.col("hemisphere").cast(pl.String).str.strip_chars().str.to_lowercase()
+		df = df.with_columns(hemisphere=pl.when(hemisphere != "").then(hemisphere))
 	return df
 
 
-def _drop_incomplete_rows(df: pd.DataFrame) -> pd.DataFrame:
+def _drop_incomplete_rows(df: pl.DataFrame) -> pl.DataFrame:
 	"""Drop rows that can't be placed on the map: no animal, ID or name."""
-	incomplete = df[["animal", "Region ID", "Region name"]].isna().any(axis=1)
-	if incomplete.any():
+	incomplete = pl.any_horizontal(pl.col("animal", "Region ID", "Region name").is_null())
+	n_incomplete = df.select(incomplete.sum()).item()
+	if n_incomplete:
 		warnings.warn(
-			f"Dropping {incomplete.sum()} row(s) without an animal, Region ID or Region name.",
+			f"Dropping {n_incomplete} row(s) without an animal, Region ID or Region name.",
 			stacklevel=3,
 		)
-	return df[~incomplete]
+	return df.filter(~incomplete)
 
 
-def _combine_rows(df: pd.DataFrame) -> pd.DataFrame:
+def _combine_rows(df: pl.DataFrame) -> pl.DataFrame:
 	"""One row per animal, region and hemisphere: sum counts, average areas."""
-	if df["objects"].isna().any():
+	if df["objects"].null_count():
 		raise ValueError("Column 'objects' has missing values.")
 
 	keys = ["animal", "Region ID", "Region name"]
@@ -362,32 +383,47 @@ def _combine_rows(df: pd.DataFrame) -> pd.DataFrame:
 		keys.append("hemisphere")
 
 	return (
-		df.groupby(keys, dropna=False)
-		.agg(objects=("objects", "sum"), region_area=("region_area", "mean"))
-		.reset_index()
+		df.group_by(keys)
+		.agg(pl.col("objects").sum(), pl.col("region_area").mean())
+		.sort(keys, nulls_last=True)
 	)
 
 
-def _to_float(values: pd.Series, column: str) -> pd.Series:
-	"""Convert to int or float; raise naming a few values that are neither."""
-	numbers = pd.to_numeric(values, errors="coerce")
-	invalid = values[numbers.isna() & values.notna()]
-	if not invalid.empty:
-		examples = invalid.astype(str).unique()[:3].tolist()
-		raise ValueError(f"Column {column!r} must be int or float, but has values like {examples}.")
-	return numbers
+def _to_float(values: pl.Series, column: str) -> pl.Series:
+	"""Convert to float, with NaN as missing; raise naming a few values that aren't numbers."""
+	if values.dtype.is_numeric():
+		numbers = values.cast(pl.Float64)
+	else:
+		text = values.cast(pl.String)
+		numbers = text.str.strip_chars().cast(pl.Float64, strict=False)
+		invalid = text.filter(numbers.is_null() & text.is_not_null())
+		if len(invalid):
+			examples = invalid.unique(maintain_order=True).head(3).to_list()
+			raise ValueError(
+				f"Column {column!r} must be int or float, but has values like {examples}."
+			)
+	return numbers.fill_nan(None)
 
 
-def _to_int(values: pd.Series, column: str) -> pd.Series:
-	"""Convert to int (nullable); raise if a value has decimals."""
+def _whole_as_int(numbers: pl.Series) -> pl.Series:
+	"""Float numbers as int when all of them are whole (e.g. object counts), else unchanged."""
+	if (numbers % 1 != 0).any():
+		return numbers
+	return numbers.cast(pl.Int64)
+
+
+def _to_int(values: pl.Series, column: str) -> pl.Series:
+	"""Convert to int; raise if a value has decimals (casting would silently cut them)."""
+	if values.dtype.is_integer():
+		return values.cast(pl.Int64)
 	numbers = _to_float(values, column)
-	if (numbers.dropna() % 1 != 0).any():
+	if (numbers % 1 != 0).any():
 		raise ValueError(f"Column {column!r} must be int, but has values with decimals.")
-	return numbers.astype("Int64")
+	return numbers.cast(pl.Int64)
 
 
 # --- Loader registry --------------------------------------------------------
-_LOADERS: dict[str, Callable[..., pd.DataFrame]] = {}
+_LOADERS: dict[str, Callable[..., pl.DataFrame]] = {}
 
 
 def register_loader(name: str):
@@ -407,7 +443,7 @@ def register_loader(name: str):
 	        If a loader is already registered under name.
 	"""
 
-	def decorator(loader: Callable[..., pd.DataFrame]) -> Callable[..., pd.DataFrame]:
+	def decorator(loader: Callable[..., pl.DataFrame]) -> Callable[..., pl.DataFrame]:
 		if name in _LOADERS:
 			raise ValueError(f"A loader is already registered for {name!r}.")
 		_LOADERS[name] = loader
@@ -421,7 +457,7 @@ def get_supported_source_software() -> list[str]:
 	return sorted(_LOADERS)
 
 
-def load_quantification(path: str, source_software: str, **kwargs) -> pd.DataFrame:
+def load_quantification(path: str, source_software: str, **kwargs) -> pl.DataFrame:
 	"""
 	Load quantification data with the loader registered for source_software.
 
@@ -434,7 +470,7 @@ def load_quantification(path: str, source_software: str, **kwargs) -> pd.DataFra
 	        Passed on to the loader.
 
 	Returns:
-	    pd.DataFrame
+	    pl.DataFrame
 	        The quantification table (see from_table()).
 
 	Raises:

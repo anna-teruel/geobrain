@@ -87,7 +87,7 @@ def test_structure_df_schema_and_values(use_fake_atlas):
 		"structure_id_path",
 		"color_hex_triplet",
 	]
-	rows = df.set_index("id").to_dict(orient="index")
+	rows = {row["id"]: row for row in df.iter_rows(named=True)}
 	assert rows[315]["color_hex_triplet"] == "70FF71"
 	assert rows[315]["parent_structure_id"] == 997
 	assert type(rows[315]["parent_structure_id"]) is int
@@ -99,7 +99,7 @@ def test_structure_df_schema_and_values(use_fake_atlas):
 def test_structure_df_serializes_to_valid_json(use_fake_atlas):
 	# NaN would be written as a bare `NaN` token, which is not valid JSON.
 	use_fake_atlas()
-	records = BrainGlobeAtlas("fake_mouse_25um").structure_df.to_dict(orient="records")
+	records = BrainGlobeAtlas("fake_mouse_25um").structure_df.to_dicts()
 	json.loads(json.dumps(records, allow_nan=False))
 
 
@@ -245,12 +245,12 @@ def test_list_available_atlases_merges_remote_and_downloaded(monkeypatch):
 	finally:
 		atlas_module.list_available_atlases.cache_clear()
 
-	rows = catalog.set_index("name")
-	assert set(rows.index) == {"allen_mouse_25um", "admba_3d_p14_mouse_16.752um", "whs_sd_rat_39um"}
-	assert rows.loc["admba_3d_p14_mouse_16.752um", "resolution_um"] == 16.752
-	assert rows.loc["whs_sd_rat_39um", "species"] == "rat"
-	assert rows.loc["whs_sd_rat_39um", "downloaded"]
-	assert not rows.loc["allen_mouse_25um", "downloaded"]
+	rows = {row["name"]: row for row in catalog.iter_rows(named=True)}
+	assert set(rows) == {"allen_mouse_25um", "admba_3d_p14_mouse_16.752um", "whs_sd_rat_39um"}
+	assert rows["admba_3d_p14_mouse_16.752um"]["resolution_um"] == 16.752
+	assert rows["whs_sd_rat_39um"]["species"] == "rat"
+	assert rows["whs_sd_rat_39um"]["downloaded"]
+	assert not rows["allen_mouse_25um"]["downloaded"]
 
 
 def test_list_available_atlases_offline_falls_back_to_allen_mouse(monkeypatch):
@@ -271,13 +271,14 @@ def test_list_available_atlases_offline_falls_back_to_allen_mouse(monkeypatch):
 def test_ui_atlas_options_chain():
 	from geobrain.app import layout
 
-	catalog = atlas_module.pd.DataFrame(
+	catalog = atlas_module.pl.DataFrame(
 		[
 			("allen_mouse_25um", "allen_mouse", "mouse", 25.0, True),
 			("allen_mouse_10um", "allen_mouse", "mouse", 10.0, False),
 			("whs_sd_rat_39um", "whs_sd_rat", "rat", 39.0, False),
 		],
-		columns=["name", "atlas", "species", "resolution_um", "downloaded"],
+		schema=["name", "atlas", "species", "resolution_um", "downloaded"],
+		orient="row",
 	)
 	assert [o["value"] for o in layout.species_options(catalog)] == ["mouse", "rat"]
 	assert layout.atlas_options(catalog, "rat") == [{"label": "whs_sd_rat", "value": "whs_sd_rat"}]
