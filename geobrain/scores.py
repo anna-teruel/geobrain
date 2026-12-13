@@ -63,7 +63,8 @@ def load_refatlas_regions(
 
 	out = []
 	for file in files:
-		df = pd.read_csv(file, sep=sep, engine="python")[
+		# The C parser is much faster; only multi-char/regex separators need "python".
+		df = pd.read_csv(file, sep=sep, engine="c" if len(sep) == 1 else "python")[
 			[col_id, col_name, col_count, col_area]
 		].copy()
 		df["animal"] = find_animal_id(file)

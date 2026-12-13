@@ -19,6 +19,7 @@ from dash import no_update
 
 import geobrain
 from geobrain.app import cache, figure
+from geobrain.app import callbacks as cb
 
 
 @pytest.fixture(scope="module")
@@ -151,7 +152,6 @@ def _export_args(session_id, scores, slices):
 		"Viridis",  # colorscale
 		None,  # zmin
 		None,  # zmax
-		".",  # out_dir
 		"brain",  # name
 		"svg",  # fmt
 		None,  # selected_ids
@@ -162,16 +162,18 @@ def _export_args(session_id, scores, slices):
 
 def test_export_slice_no_geometry(callbacks_by_name, toast_ctx):
 	fn = callbacks_by_name["export_slice"]
-	out = fn(*_export_args(None, None, None))
+	out, download = fn(*_export_args(None, None, None))
 	assert out == "No geometry in memory - build or load slices first."
+	assert download is no_update
 	assert _toast_color(toast_ctx) == "yellow"
 
 
 def test_export_slice_nothing_to_export(callbacks_by_name, toast_ctx, session):
 	cache.put(session, "geometry", {"by_slice": {}, "orientation": "coronal"})
 	fn = callbacks_by_name["export_slice"]
-	out = fn(*_export_args(session, None, None))  # geometry present, no scores
+	out, download = fn(*_export_args(session, None, None))  # geometry present, no scores
 	assert out == "Nothing to export yet."
+	assert download is no_update
 	assert _toast_color(toast_ctx) == "yellow"
 
 
@@ -189,15 +191,16 @@ def test_export_slice_no_scores_exports_empty_atlas(
 		return "fig"
 
 	monkeypatch.setattr(figure, "build_export_figure", fake_build_export_figure)
-	monkeypatch.setattr(geobrain, "save_figure", lambda fig, **kwargs: "/tmp/brain.svg")
+	monkeypatch.setattr(cb, "_figure_bytes", lambda fig, ext, **_: b"img")
 
 	fn = callbacks_by_name["export_slice"]
 	slices = [{"slice_index": 1}]
-	out = fn(*_export_args(session, None, slices))  # geometry + slices, no scores
+	out, download = fn(*_export_args(session, None, slices))  # geometry + slices, no scores
 
 	assert captured["score_records"] == []
 	assert captured["title"] is None
-	assert "Saved" in out.children
+	assert "Downloading" in out.children
+	assert download["base64"]
 	assert _toast_color(toast_ctx) == "green"
 
 
@@ -216,7 +219,6 @@ def _export_all_args(session_id, scores, slices):
 		"Viridis",  # colorscale
 		None,  # zmin
 		None,  # zmax
-		".",  # out_dir
 		"brain",  # name
 		"svg",  # fmt
 		None,  # selected_ids
@@ -227,16 +229,18 @@ def _export_all_args(session_id, scores, slices):
 
 def test_export_all_slices_no_geometry(callbacks_by_name, toast_ctx):
 	fn = callbacks_by_name["export_all_slices"]
-	out = fn(lambda *a: None, *_export_all_args(None, None, None))
+	out, download = fn(lambda *a: None, *_export_all_args(None, None, None))
 	assert out == "No geometry in memory - build or load slices first."
+	assert download is no_update
 	assert _toast_color(toast_ctx) == "yellow"
 
 
 def test_export_all_slices_nothing_to_export(callbacks_by_name, toast_ctx, session):
 	cache.put(session, "geometry", {"by_slice": {}, "orientation": "coronal"})
 	fn = callbacks_by_name["export_all_slices"]
-	out = fn(lambda *a: None, *_export_all_args(session, None, None))  # no slices
+	out, download = fn(lambda *a: None, *_export_all_args(session, None, None))  # no slices
 	assert out == "Nothing to export yet."
+	assert download is no_update
 	assert _toast_color(toast_ctx) == "yellow"
 
 
@@ -255,18 +259,19 @@ def test_export_all_slices_no_scores_exports_empty_atlas(
 		return "fig"
 
 	monkeypatch.setattr(figure, "build_export_figure", fake_build_export_figure)
-	monkeypatch.setattr(geobrain, "save_figure", lambda fig, **kwargs: "/tmp/brain.svg")
+	monkeypatch.setattr(cb, "_figure_bytes", lambda fig, ext, **_: b"img")
 
 	fn = callbacks_by_name["export_all_slices"]
 	slices = [{"slice_index": 1}, {"slice_index": 2}]
 	progress_calls = []
-	out = fn(
+	out, download = fn(
 		progress_calls.append, *_export_all_args(session, None, slices)
 	)  # geometry + slices, no scores
 
 	assert captured == [[], []]
 	assert titles == [None, None]
-	assert "Saved" in out.children
+	assert "Downloading" in out.children
+	assert download["base64"]
 	assert _toast_color(toast_ctx) == "green"
 
 
@@ -283,17 +288,18 @@ def test_export_all_slices_with_scores_exports(callbacks_by_name, toast_ctx, ses
 		return "fig"
 
 	monkeypatch.setattr(figure, "build_export_figure", fake_build_export_figure)
-	monkeypatch.setattr(geobrain, "save_figure", lambda fig, **kwargs: "/tmp/brain.svg")
+	monkeypatch.setattr(cb, "_figure_bytes", lambda fig, ext, **_: b"img")
 
 	fn = callbacks_by_name["export_all_slices"]
 	scores = {"All": [{"Region ID": 315, "density": 0.2}]}
 	slices = [{"slice_index": 1}, {"slice_index": 2}]
 	progress_calls = []
-	out = fn(progress_calls.append, *_export_all_args(session, scores, slices))
+	out, download = fn(progress_calls.append, *_export_all_args(session, scores, slices))
 
 	assert captured == [scores["All"], scores["All"]]
 	assert titles == ["density - slice 1", "density - slice 2"]
-	assert "Saved" in out.children
+	assert "Downloading" in out.children
+	assert download["base64"]
 	assert _toast_color(toast_ctx) == "green"
 
 
@@ -310,9 +316,10 @@ def test_export_slice_export_failure_toasts_error(
 	fn = callbacks_by_name["export_slice"]
 	scores = {"All": [{"Region ID": 315, "density": 0.2}]}
 	slices = [{"slice_index": 1}]
-	out = fn(*_export_args(session, scores, slices))
+	out, download = fn(*_export_args(session, scores, slices))
 	# _status returns a dmc.Text whose first child carries the message.
 	assert "Export failed" in out.children
+	assert download is no_update
 	assert _toast_color(toast_ctx) == "red"
 
 
@@ -338,7 +345,7 @@ def test_load_raw_bregma_only_for_allen_mouse(
 	callbacks_by_name, monkeypatch, structure_df, atlas_name, expected
 ):
 	monkeypatch.setattr(geobrain, "load_atlas", lambda name: _FakeAtlas(name, structure_df))
-	sid, _, _ = callbacks_by_name["load_raw"](1, atlas_name, None)
+	sid, _, _ = callbacks_by_name["load_raw"](lambda _: None, 1, atlas_name, None)
 	try:
 		assert cache.get(sid, "coord_species") == expected
 	finally:
@@ -353,7 +360,7 @@ def test_build_geo_drops_slices_outside_atlas(callbacks_by_name, toast_ctx, sess
 	cache.put(session, "coord_species", "mouse")
 	# At 25 um bregma is slice 228, so 5.6..6.0 mm spans indices -12..4; only 0-2 exist.
 	result = callbacks_by_name["build_geo"](
-		lambda _: None, 1, session, "coronal", 5.6, 6.0, None, "raster", 5.0, 0.0, 1.0
+		lambda _: None, 1, session, "coronal", 5.6, 6.0, None, "fast"
 	)
 	slices = result[1]
 	assert [s["slice_index"] for s in slices] == [0, 1, 2]
@@ -416,3 +423,75 @@ def test_load_cached_geojson_rejects_bad_features(
 	assert result[0] is no_update
 	assert _toast_color(toast_ctx) == "red"
 	assert field in toast_ctx["notifications-container"]["children"].message
+
+
+# --------------------------------------------------------------------------- #
+# side-by-side group option
+# --------------------------------------------------------------------------- #
+def test_populate_groups_offers_side_by_side_for_multiple_groups(callbacks_by_name):
+	fn = callbacks_by_name["populate_groups"]
+	options, default = fn({"control": [], "treated": [], "All (mean)": []})
+	assert [o["value"] for o in options] == ["control", "treated", "All (mean)", "Side by side"]
+	assert default == "All (mean)"
+	# A single group has nothing to compare.
+	options, _ = fn({"All": []})
+	assert [o["value"] for o in options] == ["All"]
+
+
+def test_export_slice_side_by_side_passes_every_group(
+	callbacks_by_name, toast_ctx, session, monkeypatch
+):
+	cache.put(session, "geometry", {"by_slice": {}, "orientation": "coronal"})
+	captured = {}
+	monkeypatch.setattr(
+		figure,
+		"build_export_figure",
+		lambda *, score_records, **kw: captured.update(r=score_records),
+	)
+	monkeypatch.setattr(cb, "_figure_bytes", lambda fig, ext, **_: b"img")
+
+	scores = {"control": [{"Region ID": 1}], "treated": [{"Region ID": 2}], "All (mean)": []}
+	args = list(_export_args(session, scores, [{"slice_index": 1}]))
+	args[6] = "Side by side"  # group
+	callbacks_by_name["export_slice"](*args)
+	assert captured["r"] == {"control": scores["control"], "treated": scores["treated"]}
+
+
+def test_export_publication_range_guards(callbacks_by_name, toast_ctx, session):
+	"""No geometry, a missing bound, or a range that holds no slice each return a
+	message and no download; From/To given in either order select the slices."""
+	export = callbacks_by_name["export_publication"]
+	slices = [{"slice_index": i, "coordinate_mm": float(i)} for i in range(3)]
+
+	def call(lo, hi, sl=slices):
+		return export(
+			1,
+			session,
+			{},
+			sl,
+			"density",
+			"Viridis",
+			None,
+			None,
+			"n",
+			"svg",
+			[],
+			"#fff",
+			False,
+			lo,
+			hi,
+		)
+
+	assert call(0, 1)[1] is no_update  # nothing cached yet
+	cache.put(
+		session,
+		"geometry",
+		{
+			"by_slice": {str(i): [] for i in range(3)},
+			"dims": {"w": 4, "h": 4},
+			"orientation": "coronal",
+		},
+	)
+	assert call(None, 1)[1] is no_update
+	assert call(10, 20)[0] == "No slices fall in that range."
+	assert call(2, 1)[0] != "No slices fall in that range."  # reversed bounds are sorted
