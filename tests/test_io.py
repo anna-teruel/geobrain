@@ -2,23 +2,25 @@
 
 import json
 import os
+from typing import ClassVar
 
 import plotly.graph_objects as go
 import polars as pl
 from polars.testing import assert_frame_equal
+from pydantic import ValidationError
 import pytest
 
 import geobrain.io as geobrain_io
 from geobrain.io import (
 	SCORE_INPUT,
+	Loader,
+	QuintLoader,
 	_quint_animal_id,
-	from_quint,
 	from_table,
 	get_supported_source_software,
 	load_geojson,
 	load_quantification,
 	load_score,
-	register_loader,
 	save_figure,
 	validate_quantification,
 )
@@ -232,7 +234,7 @@ def test_validate_quantification_rejects_pandas():
 		validate_quantification(out)
 
 
-# --- loader registry ------------------------------------------------------------
+# --- Loader base class --------------------------------------------------------
 
 
 @pytest.fixture
@@ -241,36 +243,60 @@ def clean_registry(monkeypatch):
 	monkeypatch.setattr(geobrain_io, "_LOADERS", {})
 
 
-def test_load_quantification_calls_registered_loader(clean_registry):
-	calls = {}
+def _fake_loader(name="Fake", table=None):
+	"""Define a Loader subclass registered as name, whose read() returns table."""
 
-	@register_loader("Fake")
-	def from_fake(path, scale=1):
-		calls["args"] = (path, scale)
-		return from_table(_raw(), area_unit="mm2")
+	class FakeLoader(Loader):
+		source_software: ClassVar[str] = name
+		path: str
+		scale: int = 1
 
+		@property
+		def area_unit(self):
+			return "mm2"
+
+		def read(self):
+			return _raw(objects=[10 * self.scale, 4, 7]) if table is None else table
+
+	return FakeLoader
+
+
+def test_load_quantification_creates_and_runs_the_loader(clean_registry):
+	_fake_loader()
 	out = load_quantification("some/dir", source_software="Fake", scale=2)
-	assert calls["args"] == ("some/dir", 2)
 	assert list(out.columns) == list(SCORE_INPUT)
+	assert out["objects"].to_list() == [20, 4, 7]
+	assert set(out["area_unit"]) == {"mm2"}
 	assert get_supported_source_software() == ["Fake"]
 
 
-def test_register_loader_rejects_duplicate_name(clean_registry):
-	register_loader("Fake")(lambda path: None)
+def test_loader_rejects_duplicate_name(clean_registry):
+	_fake_loader()
 	with pytest.raises(ValueError, match="already registered"):
-		register_loader("Fake")(lambda path: None)
+		_fake_loader()
+
+
+def test_loader_base_class_cannot_be_created():
+	with pytest.raises(TypeError, match="abstract"):
+		Loader()
+
+
+def test_loader_rejects_unknown_setting(clean_registry):
+	fake = _fake_loader()
+	with pytest.raises(ValidationError, match="skale"):
+		fake(path="x", skale=2)
 
 
 def test_load_quantification_unknown_source_lists_supported(clean_registry):
-	register_loader("Fake")(lambda path: None)
+	_fake_loader()
 	with pytest.raises(ValueError, match=r"Unknown source_software 'Nope'.*\['Fake'\]"):
 		load_quantification("x", source_software="Nope")
 
 
-def test_load_quantification_validates_loader_output(clean_registry):
-	register_loader("Broken")(lambda path: _raw())  # forgot from_table: no area_unit
-	with pytest.raises(ValueError, match="area_unit"):
-		load_quantification("x", source_software="Broken")
+def test_load_validates_what_read_returns(clean_registry):
+	_fake_loader(table=_raw(objects=[-1, 4, 7]))
+	with pytest.raises(ValueError, match="negative"):
+		load_quantification("x", source_software="Fake")
 
 
 # --- QUINT loader ---------------------------------------------------------------
@@ -288,9 +314,9 @@ def test_quint_animal_id(filename, expected):
 	assert _quint_animal_id(filename) == expected
 
 
-def test_from_quint_returns_one_row_per_animal_and_region(quint_dir):
+def test_quint_loader_returns_one_row_per_animal_and_region(quint_dir):
 	with pytest.warns(UserWarning, match="px2"):
-		out = from_quint(quint_dir)
+		out = QuintLoader(path=quint_dir).load()
 
 	# Values from the quint_dir fixture. Background (0) and root (997) are kept:
 	# they aren't universal across atlases (see #40), so filtering is left to
@@ -315,8 +341,8 @@ def test_from_quint_returns_one_row_per_animal_and_region(quint_dir):
 	assert_frame_equal(out, expected)
 
 
-def test_from_quint_converts_area_to_mm2_with_pixel_size(quint_dir, recwarn):
-	out = from_quint(quint_dir, pixel_size_um=2.0)
+def test_quint_loader_converts_area_to_mm2_with_pixel_size(quint_dir, recwarn):
+	out = QuintLoader(path=quint_dir, pixel_size_um=2.0).load()
 	assert set(out["area_unit"]) == {"mm2"}
 	area = out.filter((pl.col("animal") == "A1") & (pl.col("Region ID") == 315))["region_area"][0]
 	# 100 px2 * (2 um = 0.002 mm)^2 = 0.0004 mm2
@@ -324,44 +350,57 @@ def test_from_quint_converts_area_to_mm2_with_pixel_size(quint_dir, recwarn):
 	assert not [w for w in recwarn if "px2" in str(w.message)]
 
 
-def test_from_quint_custom_column_names_and_separator(tmp_path):
+def test_quint_loader_custom_column_names_and_separator(tmp_path):
 	(tmp_path / "M7_RefAtlasRegions.csv").write_text(
 		"id,name,count,area\n315,Isocortex,3,10.0\n", encoding="utf-8"
 	)
-	out = from_quint(
-		str(tmp_path),
+	out = QuintLoader(
+		path=tmp_path,
 		sep=",",
 		pixel_size_um=1.0,
 		col_id="id",
 		col_name="name",
 		col_count="count",
 		col_area="area",
-	)
+	).load()
 	assert list(out.columns) == list(SCORE_INPUT)
 	assert out.select("animal", "Region ID", "objects").row(0) == ("M7", 315, 3)
 
 
-def test_from_quint_multi_character_separator_raises(quint_dir):
-	with pytest.raises(ValueError, match="single character"):
-		from_quint(quint_dir, sep=";;")
+@pytest.mark.parametrize(
+	"settings, problem",
+	[
+		({"sep": ";;"}, "at most 1 character"),
+		({"pixel_size_um": -2.0}, "greater than 0"),
+		({"pixel_size_um": "big"}, "valid number"),
+	],
+)
+def test_quint_loader_rejects_invalid_settings_before_reading(quint_dir, settings, problem):
+	with pytest.raises(ValidationError, match=problem):
+		QuintLoader(path=quint_dir, **settings)
 
 
-def test_from_quint_missing_column_names_the_file(tmp_path):
+def test_quint_loader_folder_must_exist(tmp_path):
+	with pytest.raises(ValidationError, match="not point to a directory"):
+		QuintLoader(path=tmp_path / "missing")
+
+
+def test_quint_loader_missing_column_names_the_file(tmp_path):
 	(tmp_path / "M7_RefAtlasRegions.csv").write_text(
 		"Region ID;Region name\n315;Isocortex\n", encoding="utf-8"
 	)
 	with pytest.raises(ValueError, match=r"\['Object count', 'Region area'\] not found in .*M7"):
-		from_quint(str(tmp_path))
+		QuintLoader(path=tmp_path).load()
 
 
-def test_from_quint_no_files_raises(tmp_path):
+def test_quint_loader_no_files_raises(tmp_path):
 	with pytest.raises(FileNotFoundError, match="RefAtlasRegions"):
-		from_quint(str(tmp_path))
+		QuintLoader(path=tmp_path).load()
 
 
 def test_quint_is_registered(quint_dir):
 	assert "QUINT" in get_supported_source_software()
 	with pytest.warns(UserWarning):
 		via_registry = load_quantification(quint_dir, source_software="QUINT")
-		direct = from_quint(quint_dir)
+		direct = QuintLoader(path=quint_dir).load()
 	assert_frame_equal(via_registry, direct)

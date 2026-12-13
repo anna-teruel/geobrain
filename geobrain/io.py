@@ -7,15 +7,15 @@ different tools. Each tool has a loader that turns its files into the same
 table, SCORE_INPUT, which is what scoring uses.
 """
 
-import glob
 import json
 import os
 import warnings
-from collections.abc import Callable
-from typing import get_args
+from abc import ABC, abstractmethod
+from typing import ClassVar, get_args
 
 import plotly.graph_objects as go
 import polars as pl
+from pydantic import BaseModel, ConfigDict, DirectoryPath, Field, PositiveFloat
 
 from geobrain.brainglobe_atlas import BrainGlobeAtlas
 from geobrain.types import AreaUnit
@@ -254,9 +254,8 @@ def validate_quantification(df: pl.DataFrame) -> None:
 	      region is split into an unknown group.
 	    - A missing column: a KeyError deep inside Scorer, far from the cause.
 
-	from_table() runs this on the table every loader builds, and
-	load_quantification() runs it again on whatever a loader returns, in case
-	the loader didn't use from_table().
+	from_table() runs this on the table every loader builds (see
+	Loader.load()).
 
 	Args:
 	    df : pl.DataFrame
@@ -423,34 +422,72 @@ def _to_int(values: pl.Series, column: str) -> pl.Series:
 	return numbers.cast(pl.Int64)
 
 
-# --- Loader registry --------------------------------------------------------
-_LOADERS: dict[str, Callable[..., pl.DataFrame]] = {}
+# --- Loaders ----------------------------------------------------------------
+_LOADERS: dict[str, type["Loader"]] = {}
+"""Loader subclasses by source software name; filled in by Loader itself."""
 
 
-def register_loader(name: str):
+class Loader(BaseModel, ABC):
 	"""
-	Register a loader under a source software name.
+	Base class for quantification loaders: one subclass per source software.
 
-	A loader takes a file or folder path as its first argument, plus any
-	keyword arguments, and returns a table built with from_table().
+	A loader's fields are its settings (where the files are, separator, pixel
+	size, ...). pydantic checks them when the loader is created, so a wrong
+	setting fails straight away, before any file is read: a folder that
+	doesn't exist, a negative pixel size, or a misspelled argument name.
 
-	Args:
-	    name : str
-	        Name used in load_quantification(source_software=...), e.g.
-	        "QUINT".
+	A subclass sets source_software, which registers it for
+	load_quantification(), and implements:
+	    - read(): read the files into a table with the internal column names
+	      (animal, Region ID, Region name, objects, region_area, and
+	      optionally hemisphere);
+	    - area_unit: the unit of region_area in that table.
 
-	Raises:
-	    ValueError
-	        If a loader is already registered under name.
+	load() then builds the quantification table with from_table(), which
+	converts the types, combines duplicate rows and validates the result.
+
+	Example:
+	    >>> loader = QuintLoader(path="data/quint", pixel_size_um=2.0)
+	    >>> df = loader.load()
 	"""
 
-	def decorator(loader: Callable[..., pl.DataFrame]) -> Callable[..., pl.DataFrame]:
+	model_config = ConfigDict(frozen=True, extra="forbid")
+
+	source_software: ClassVar[str]
+	"""Name used in load_quantification(source_software=...), e.g. "QUINT"."""
+
+	@classmethod
+	def __pydantic_init_subclass__(cls, **kwargs) -> None:
+		super().__pydantic_init_subclass__(**kwargs)
+		name = cls.__dict__.get("source_software")
+		if name is None:
+			return
 		if name in _LOADERS:
 			raise ValueError(f"A loader is already registered for {name!r}.")
-		_LOADERS[name] = loader
-		return loader
+		_LOADERS[name] = cls
 
-	return decorator
+	@property
+	@abstractmethod
+	def area_unit(self) -> AreaUnit:
+		"""Unit of region_area in the table read() returns."""
+
+	@abstractmethod
+	def read(self) -> pl.DataFrame:
+		"""Read the files into a table with the internal column names."""
+
+	def load(self) -> pl.DataFrame:
+		"""
+		Read the files and build the quantification table.
+
+		Returns:
+		    pl.DataFrame
+		        The quantification table (see from_table()).
+
+		Raises:
+		    ValueError
+		        If the data read fails validate_quantification().
+		"""
+		return from_table(self.read(), area_unit=self.area_unit)
 
 
 def get_supported_source_software() -> list[str]:
@@ -462,13 +499,16 @@ def load_quantification(path: str, source_software: str, **kwargs) -> pl.DataFra
 	"""
 	Load quantification data with the loader registered for source_software.
 
+	Same as creating that loader and calling load(), e.g.
+	``QuintLoader(path=path, **kwargs).load()``.
+
 	Args:
 	    path : str
 	        File or folder to load, as expected by that loader.
 	    source_software : str
 	        Name of a registered loader; see get_supported_source_software().
 	    **kwargs
-	        Passed on to the loader.
+	        The loader's other settings.
 
 	Returns:
 	    pl.DataFrame
@@ -476,31 +516,21 @@ def load_quantification(path: str, source_software: str, **kwargs) -> pl.DataFra
 
 	Raises:
 	    ValueError
-	        If no loader is registered for source_software, or the loader's
-	        output fails validate_quantification().
+	        If no loader is registered for source_software, a setting is
+	        invalid (pydantic.ValidationError), or the data fails
+	        validate_quantification().
 	"""
 	if source_software not in _LOADERS:
 		supported = get_supported_source_software() or "none yet"
 		raise ValueError(f"Unknown source_software {source_software!r}. Supported: {supported}.")
 
-	df = _LOADERS[source_software](path, **kwargs)
-	validate_quantification(df)
-	return df
+	return _LOADERS[source_software](path=path, **kwargs).load()
 
 
 # --- QUINT ------------------------------------------------------------------
 
 
-@register_loader("QUINT")
-def from_quint(
-	path: str,
-	sep: str = ";",
-	pixel_size_um: float | None = None,
-	col_id: str = "Region ID",
-	col_name: str = "Region name",
-	col_count: str = "Object count",
-	col_area: str = "Region area",
-) -> pl.DataFrame:
+class QuintLoader(Loader):
 	"""
 	Load QUINT (Nutil) *_RefAtlasRegions.csv exports.
 
@@ -516,80 +546,84 @@ def from_quint(
 
 	Args:
 	    path : str
-	        Folder containing the *_RefAtlasRegions.csv files.
+	        Folder containing the *_RefAtlasRegions.csv files. Must exist.
 	    sep : str, default=";"
-	        CSV separator.
+	        CSV separator, a single character.
 	    pixel_size_um : float | None, default=None
-	        Size of one image pixel in µm, used to convert areas to mm².
+	        Size of one image pixel in µm (> 0), used to convert areas to mm².
 	    col_id, col_name, col_count, col_area : str
 	        Names of the region ID, region name, object count and region area
 	        columns in the files. The defaults match Nutil's exports.
 
-	Returns:
-	    pl.DataFrame
-	        The score input table (see SCORE_INPUT).
-
 	Raises:
+	    pydantic.ValidationError
+	        When created, if a setting is invalid.
 	    FileNotFoundError
-	        If the folder has no *_RefAtlasRegions.csv files.
+	        From load(), if the folder has no *_RefAtlasRegions.csv files.
+
+	Example:
+	    >>> df = QuintLoader(path="data/quint", pixel_size_um=2.0).load()
 	"""
-	raw = _read_refatlas_regions(path, sep, [col_id, col_name, col_count, col_area])
 
-	if pixel_size_um is None:
-		area_unit = "px2"
-		warnings.warn(
-			"QUINT region areas are in pixels (px2), so densities depend on image "
-			"resolution. Pass pixel_size_um to convert them to mm2.",
-			stacklevel=2,
-		)
-	else:
-		area_unit = "mm2"
-		raw = raw.with_columns(pl.col(col_area) * (pixel_size_um / 1000) ** 2)
+	source_software: ClassVar[str] = "QUINT"
 
-	return from_table(
-		raw,
-		area_unit=area_unit,
-		column_map={
-			"Region ID": col_id,
-			"Region name": col_name,
-			"objects": col_count,
-			"region_area": col_area,
-		},
-	)
+	path: DirectoryPath
+	sep: str = Field(";", min_length=1, max_length=1)
+	pixel_size_um: PositiveFloat | None = None
+	col_id: str = "Region ID"
+	col_name: str = "Region name"
+	col_count: str = "Object count"
+	col_area: str = "Region area"
 
+	@property
+	def area_unit(self) -> AreaUnit:
+		return "px2" if self.pixel_size_um is None else "mm2"
 
-def _read_refatlas_regions(path: str, sep: str, columns: list[str]) -> pl.DataFrame:
-	"""
-	Read and stack all *_RefAtlasRegions.csv files in a folder.
+	def read(self) -> pl.DataFrame:
+		"""
+		Read and stack all *_RefAtlasRegions.csv files in the folder.
 
-	Adds an 'animal' column from each file name. Values that aren't numbers
-	become a missing Region ID, or a count or area of 0, as in Nutil's own
-	exports.
-	"""
-	if len(sep) != 1:
-		raise ValueError(f"sep must be a single character, got {sep!r}.")
+		Adds an 'animal' column from each file name. Values that aren't
+		numbers become a missing Region ID, or a count or area of 0, as in
+		Nutil's own exports.
+		"""
+		files = sorted(self.path.glob("*_RefAtlasRegions.csv"))
+		if not files:
+			raise FileNotFoundError(f"No *_RefAtlasRegions.csv files found in: {self.path}")
 
-	files = sorted(glob.glob(os.path.join(path, "*_RefAtlasRegions.csv")))
-	if not files:
-		raise FileNotFoundError(f"No *_RefAtlasRegions.csv files found in: {path}")
-
-	col_id, _, col_count, col_area = columns
-	tables = []
-	for file in files:
-		# Read everything as text: the numeric columns are converted below.
-		df = pl.read_csv(file, separator=sep, infer_schema=False)
-		missing = [col for col in columns if col not in df.columns]
-		if missing:
-			raise ValueError(f"Column(s) {missing} not found in {file}.")
-		tables.append(
-			df.select(columns).with_columns(
-				_number(col_id),
-				_number(col_count).fill_null(0),
-				_number(col_area).fill_null(0),
-				animal=pl.lit(_quint_animal_id(file)),
+		columns = {
+			self.col_id: "Region ID",
+			self.col_name: "Region name",
+			self.col_count: "objects",
+			self.col_area: "region_area",
+		}
+		tables = []
+		for file in files:
+			# Read everything as text: the numeric columns are converted below.
+			df = pl.read_csv(file, separator=self.sep, infer_schema=False)
+			missing = [col for col in columns if col not in df.columns]
+			if missing:
+				raise ValueError(f"Column(s) {missing} not found in {file}.")
+			tables.append(
+				df.select(list(columns))
+				.rename(columns)
+				.with_columns(
+					_number("Region ID"),
+					_number("objects").fill_null(0),
+					_number("region_area").fill_null(0),
+					animal=pl.lit(_quint_animal_id(file.name)),
+				)
 			)
-		)
-	return pl.concat(tables)
+		raw = pl.concat(tables)
+
+		if self.pixel_size_um is None:
+			warnings.warn(
+				"QUINT region areas are in pixels (px2), so densities depend on image "
+				"resolution. Pass pixel_size_um to convert them to mm2.",
+				stacklevel=3,
+			)
+			return raw
+		return raw.with_columns(pl.col("region_area") * (self.pixel_size_um / 1000) ** 2)
 
 
 def _number(column: str) -> pl.Expr:

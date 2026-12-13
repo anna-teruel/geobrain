@@ -23,14 +23,14 @@ from geobrain.coord_system import (
 	slice_plane_axes,
 )
 from geobrain.io import (
-	from_quint,
+	Loader,
+	QuintLoader,
 	from_table,
 	get_supported_source_software,
 	load_atlas,
 	load_geojson,
 	load_quantification,
 	load_score,
-	register_loader,
 	save_figure,
 	validate_quantification,
 )
@@ -69,9 +69,9 @@ __all__ = [
 	"load_score",
 	"save_figure",
 	"from_table",
-	"from_quint",
 	"validate_quantification",
-	"register_loader",
+	"Loader",
+	"QuintLoader",
 	"get_supported_source_software",
 	"load_quantification",
 	"MetadataConfig",

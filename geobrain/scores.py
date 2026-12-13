@@ -362,7 +362,7 @@ def score_table(
 	Compute region-level score tables from QUINT exports.
 
 	This function loads QUINT ``*_RefAtlasRegions.csv`` files with
-	geobrain.io.from_quint(), optionally merges metadata, and computes one or
+	geobrain.io.QuintLoader, optionally merges metadata, and computes one or
 	more region-level scores. It does not save anything to disk.
 
 	Args:
@@ -382,7 +382,7 @@ def score_table(
 	        Region area column in the QUINT files (px²).
 	    pixel_size_um : float | None, default=None
 	        Image pixel size in µm. If given, region areas are converted to
-	        mm²; otherwise they stay in px² (see geobrain.io.from_quint()).
+	        mm²; otherwise they stay in px² (see geobrain.io.QuintLoader).
 	    metadata_path : str | None, default=None
 	        Optional metadata CSV.
 	    metadata_sep : str | None, default=None
