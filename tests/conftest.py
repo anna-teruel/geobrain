@@ -5,14 +5,14 @@ never touches the network (Allen Institute downloads are mocked or avoided).
 """
 
 import numpy as np
-import pandas as pd
+import polars as pl
 import pytest
 
 
 @pytest.fixture
-def structure_df() -> pd.DataFrame:
+def structure_df() -> pl.DataFrame:
 	"""Minimal Allen ontology table, shaped like BrainGlobeAtlas.structure_df."""
-	return pd.DataFrame(
+	return pl.DataFrame(
 		[
 			{
 				"id": 315,
@@ -49,14 +49,14 @@ def synthetic_volume() -> np.ndarray:
 
 
 @pytest.fixture
-def region_by_subject() -> pd.DataFrame:
+def region_by_subject() -> pl.DataFrame:
 	"""Hand-built per-animal/per-region counts (output of
 	compute_animal_region_counts) with known aggregate scores.
 
 	Region 315: objects_total=30, area mean=100, 2/3 animals positive.
 	Region 672: objects_total=10, area mean=50,  2/3 animals positive.
 	"""
-	return pd.DataFrame(
+	return pl.DataFrame(
 		[
 			{
 				"animal": "A1",
@@ -199,9 +199,9 @@ def sample_geojson() -> dict:
 
 
 @pytest.fixture
-def score_df() -> pd.DataFrame:
+def score_df() -> pl.DataFrame:
 	"""Region-level score table aligned with sample_geojson."""
-	return pd.DataFrame(
+	return pl.DataFrame(
 		{
 			"Region ID": [315, 672],
 			"Region name": ["Isocortex", "Caudoputamen"],

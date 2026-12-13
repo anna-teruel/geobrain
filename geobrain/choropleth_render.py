@@ -4,9 +4,9 @@ Choropleth rendering of Allen atlas slice GeoJSONs with Plotly.
 
 import math
 
-import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
+import polars as pl
 from plotly.colors import sample_colorscale
 
 from geobrain.colormaps import resolve_name
@@ -14,7 +14,7 @@ from geobrain.colormaps import resolve_name
 
 def render_brain_slice(
 	geojson_obj: dict,
-	score_df: pd.DataFrame,
+	score_df: pl.DataFrame,
 	value_col: str,
 	zmin: float | None = None,
 	zmax: float | None = None,
@@ -32,9 +32,9 @@ def render_brain_slice(
 	        GeoJSON FeatureCollection containing atlas polygons in pseudo
 	        lon/lat coordinates. Each feature must contain
 	        ``properties["feature_id"]``.
-	    score_df : pd.DataFrame
+	    score_df : pl.DataFrame
 	        Region-level score table. Must contain ``col_id`` and
-	        ``value_col``.
+	        ``value_col``. A pandas DataFrame is converted to polars.
 	    value_col : str
 	        Name of the score column to visualize.
 	    zmin : float | None, default=None
@@ -62,10 +62,13 @@ def render_brain_slice(
 	    go.Figure
 	        Plotly choropleth figure.
 	"""
-	score_df = score_df.copy()
-	score_df[col_id] = pd.to_numeric(score_df[col_id], errors="coerce").astype("Int64")
-	score_df[value_col] = pd.to_numeric(score_df[value_col], errors="coerce")
-	score_df = score_df.dropna(subset=[col_id])
+	if not isinstance(score_df, pl.DataFrame):
+		score_df = pl.from_pandas(score_df)
+	# IDs and values that aren't numbers become null; rows without an ID are dropped.
+	score_df = score_df.select(
+		_as_number(score_df[col_id]).cast(pl.Int64, strict=False),
+		_as_number(score_df[value_col]),
+	).drop_nulls(col_id)
 
 	feature_rows = []
 
@@ -97,13 +100,9 @@ def render_brain_slice(
 			}
 		)
 
-	feature_df = pd.DataFrame(feature_rows)
+	feature_df = pl.DataFrame(feature_rows, infer_schema_length=None)
 
-	plot_df = feature_df.merge(
-		score_df[[col_id, value_col]],
-		on=col_id,
-		how="left",
-	)
+	plot_df = feature_df.join(score_df, on=col_id, how="left", maintain_order="left")
 
 	range_color = None
 	if zmin is not None and zmax is not None:
@@ -147,6 +146,13 @@ def render_brain_slice(
 	)
 
 	return fig
+
+
+def _as_number(values: pl.Series) -> pl.Series:
+	"""values as float, with null for anything that isn't a number (NaN included)."""
+	if not values.dtype.is_numeric():
+		values = values.cast(pl.String).str.strip_chars()
+	return values.cast(pl.Float64, strict=False).fill_nan(None)
 
 
 def value_to_color(

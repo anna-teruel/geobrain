@@ -11,7 +11,7 @@ import sys
 from pathlib import Path
 
 import numpy as np
-import pandas as pd
+import polars as pl
 
 from geobrain.io import load_atlas
 from geobrain.scores import score_table
@@ -23,7 +23,7 @@ rng = np.random.default_rng(0)
 atlas = load_atlas("allen_mouse_25um")
 sdf = atlas.structure_df
 # Keep leaf-ish, mid-sized set of regions: deepest structures by path length.
-regions = sdf.sort_values("id").iloc[:: max(1, len(sdf) // 300)].head(300)
+regions = sdf.sort("id").gather_every(max(1, len(sdf) // 300)).head(300)
 ids, names = regions["id"].to_numpy(), regions["name"].to_numpy()
 
 # Region "hotspots": treated animals get a boost in a random 15% of regions.
@@ -36,12 +36,14 @@ for aid, grp in animals:
 	area = base_area * rng.uniform(0.8, 1.2, len(ids))
 	rate = base_rate * (np.where(hot, 3.0, 1.0) if grp == "treated" else 1.0)
 	counts = rng.poisson(area * rate)
-	pd.DataFrame(
+	pl.DataFrame(
 		{"Region ID": ids, "Region name": names, "Object count": counts, "Region area": area.round()}
-	).to_csv(out / f"{aid}-1_RefAtlasRegions.csv", sep=";", index=False)
+	).write_csv(out / f"{aid}-1_RefAtlasRegions.csv", separator=";")
 
-pd.DataFrame(animals, columns=["animal", "group"]).to_csv(out / "metadata.csv", sep=";", index=False)
+pl.DataFrame(animals, schema=["animal", "group"], orient="row").write_csv(
+	out / "metadata.csv", separator=";"
+)
 
 scores = score_table(str(out), metadata_path=str(out / "metadata.csv"), metadata_sep=";", animal_col="animal", group_col="group")
-scores.to_csv(out / "scores.csv", index=False)
+scores.write_csv(out / "scores.csv")
 print(f"Wrote {len(animals)} animals, {len(ids)} regions, {scores.shape} scores to {out.resolve()}")

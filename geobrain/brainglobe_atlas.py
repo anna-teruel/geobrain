@@ -10,7 +10,7 @@ from contextlib import contextmanager
 from functools import cached_property, lru_cache
 
 import numpy as np
-import pandas as pd
+import polars as pl
 
 # Aliased: GeoBrain's own BrainGlobeAtlas (below) wraps this class.
 from brainglobe_atlasapi import BrainGlobeAtlas as _BGAtlas
@@ -71,7 +71,7 @@ def atlas_species_from_name(atlas_name: str) -> str:
 
 
 @lru_cache(maxsize=1)
-def list_available_atlases() -> pd.DataFrame:
+def list_available_atlases() -> pl.DataFrame:
 	"""
 	Catalog of BrainGlobe atlases, for picking one by species and resolution.
 
@@ -80,7 +80,7 @@ def list_available_atlases() -> pd.DataFrame:
 	for the lifetime of the process.
 
 	Returns:
-	    pd.DataFrame
+	    pl.DataFrame
 	        Columns: name (full atlas name, e.g. "allen_mouse_25um"),
 	        atlas (name without resolution, e.g. "allen_mouse"), species
 	        (see atlas_species_from_name), resolution_um (float), downloaded
@@ -112,8 +112,14 @@ def list_available_atlases() -> pd.DataFrame:
 				"downloaded": name in downloaded,
 			}
 		)
-	df = pd.DataFrame(rows, columns=["name", "atlas", "species", "resolution_um", "downloaded"])
-	return df.sort_values(["species", "atlas", "resolution_um"], ignore_index=True)
+	schema = {
+		"name": pl.String,
+		"atlas": pl.String,
+		"species": pl.String,
+		"resolution_um": pl.Float64,
+		"downloaded": pl.Boolean,
+	}
+	return pl.DataFrame(rows, schema=schema).sort("species", "atlas", "resolution_um")
 
 
 _PROGRESS_LOCK = threading.Lock()
@@ -207,13 +213,14 @@ class BrainGlobeAtlas:
 		return self._atlas.annotation
 
 	@cached_property
-	def structure_df(self) -> pd.DataFrame:
+	def structure_df(self) -> pl.DataFrame:
 		"""
 		Ontology table reshaped from atlas.structures into GeoBrain's
 		`structure_df` schema.
 
-		IDs are plain Python ints and the root's parent is None (not NaN),
-		so the values serialize cleanly into GeoJSON properties.
+		IDs are Int64 and the root's parent is null, so rows read with
+		iter_rows() give plain Python ints and None, which serialize cleanly
+		into GeoJSON properties.
 
 		The parent ID is taken from structure_id_path rather than
 		parent_structure_id: brainglobe_atlasapi up to 3.0.2 reads the latter
@@ -224,7 +231,7 @@ class BrainGlobeAtlas:
 		parent_structure_id can be read directly.
 
 		Returns:
-		    pd.DataFrame
+		    pl.DataFrame
 		        Columns: id, acronym, name, parent_structure_id,
 		        structure_id_path, color_hex_triplet.
 		"""
@@ -242,13 +249,15 @@ class BrainGlobeAtlas:
 					"color_hex_triplet": f"{r:02X}{g:02X}{b:02X}",
 				}
 			)
-		df = pd.DataFrame(rows)
-		# Keep parent IDs as Python ints/None rather than letting pandas
-		# upcast the column to float64 with NaN.
-		df["parent_structure_id"] = pd.Series(
-			[row["parent_structure_id"] for row in rows], dtype=object
-		)
-		return df
+		schema = {
+			"id": pl.Int64,
+			"acronym": pl.String,
+			"name": pl.String,
+			"parent_structure_id": pl.Int64,
+			"structure_id_path": pl.List(pl.Int64),
+			"color_hex_triplet": pl.String,
+		}
+		return pl.DataFrame(rows, schema=schema)
 
 	@property
 	def voxel_size_um(self) -> tuple[float, float, float]:

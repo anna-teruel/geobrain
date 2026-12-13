@@ -15,3 +15,9 @@ type ReferenceMode = Literal[
 	"pooled",
 	"group",
 ]
+
+type AreaUnit = Literal[
+	"mm2",
+	"mm3",
+	"px2",
+]

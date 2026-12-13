@@ -4,7 +4,7 @@ Metadata loading and grouping utilities.
 
 from dataclasses import dataclass
 
-import pandas as pd
+import polars as pl
 
 
 @dataclass
@@ -16,7 +16,7 @@ class MetadataConfig:
 	    metadata_path : str | None, default=None
 	        Path to a metadata CSV file. For now, only csv is supported.
 	    sep : str | None, default=None
-	        Metadata file separator passed to pandas.read_csv().
+	        Metadata file separator (a single character). None means ",".
 	    animal_col : str, default="id"
 	        Column used to identify individuals and merge metadata with
 	        QUINT-derived data.
@@ -33,12 +33,12 @@ class MetadataConfig:
 	group_col: str | list[str] | None = None
 	group_name_sep: str = "_"
 
-	def load(self) -> pd.DataFrame | None:
+	def load(self) -> pl.DataFrame | None:
 		"""
 		Load metadata from disk.
 
 		Returns:
-		    pd.DataFrame | None
+		    pl.DataFrame | None
 		        Metadata table. Returns None if metadata_path is None.
 
 		Raises:
@@ -48,12 +48,12 @@ class MetadataConfig:
 		if self.metadata_path is None:
 			return None
 
-		meta = pd.read_csv(
+		meta = pl.read_csv(
 			self.metadata_path,
-			sep=self.sep,
-			dtype=str,  # IDs like "12" must stay text to match IDs parsed from filenames
+			separator=self.sep or ",",
+			infer_schema=False,  # IDs like "12" must stay text to match IDs parsed from filenames
 		)
-		meta.columns = meta.columns.str.strip()  # remove whitespaces in columns
+		meta = meta.rename(str.strip)  # remove whitespaces in columns
 		if self.animal_col not in meta.columns:
 			raise KeyError(
 				f"Column '{self.animal_col}' not found in metadata file. "
@@ -81,8 +81,8 @@ class MetadataConfig:
 
 	def merge_and_add_groups(
 		self,
-		df: pd.DataFrame,
-	) -> tuple[pd.DataFrame, list[str] | None]:
+		df: pl.DataFrame,
+	) -> tuple[pl.DataFrame, list[str] | None]:
 		"""
 		Merge metadata into a dataframe and create group labels.
 
@@ -91,11 +91,11 @@ class MetadataConfig:
 		created by concatenating the grouping columns.
 
 		Args:
-		    df : pd.DataFrame
+		    df : pl.DataFrame
 		        Input dataframe containing one row per animal.
 
 		Returns:
-		    tuple[pd.DataFrame, list[str] | None]
+		    tuple[pl.DataFrame, list[str] | None]
 		        - Dataframe with metadata merged and optional group labels.
 		        - List of grouping columns used, or None.
 
@@ -108,10 +108,15 @@ class MetadataConfig:
 
 		if meta is not None:
 			# QUINT-derived tables always call the ID column "animal".
-			meta[self.animal_col] = meta[self.animal_col].str.strip()
-			df = df.merge(meta, left_on="animal", right_on=self.animal_col, how="left")
-			if self.animal_col != "animal":
-				df = df.drop(columns=self.animal_col)
+			meta = meta.with_columns(pl.col(self.animal_col).str.strip_chars())
+			# A left join keeps only df's "animal" column, not animal_col.
+			df = df.join(
+				meta,
+				left_on="animal",
+				right_on=self.animal_col,
+				how="left",
+				maintain_order="left",
+			)
 
 		group_cols = self.group_cols()
 
@@ -126,11 +131,13 @@ class MetadataConfig:
 				f"Available columns: {list(df.columns)}"
 			)
 
-		# Animals with no metadata match have NA group values. Under pandas
-		# StringDtype, astype(str) leaves those as NA (not "nan"), which would
-		# crash the join below; fillna makes every entry a real string.
-		df["group_label"] = (
-			df[group_cols].astype(str).fillna("nan").agg(self.group_name_sep.join, axis=1)
+		# Animals with no metadata match have null group values; label them
+		# "nan" so they still form a group.
+		df = df.with_columns(
+			group_label=pl.concat_str(
+				[pl.col(c).cast(pl.String).fill_null("nan") for c in group_cols],
+				separator=self.group_name_sep,
+			)
 		)
 
 		return df, group_cols
