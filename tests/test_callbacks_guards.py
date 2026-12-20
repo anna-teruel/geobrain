@@ -13,6 +13,7 @@ here we cover only the early-return / exception branches the browser flow skips.
 import base64
 import json
 from collections.abc import Callable, Iterator
+from pathlib import Path
 from typing import Any, Never
 
 import numpy as np
@@ -22,7 +23,7 @@ from dash import no_update
 
 import geobrain
 from geobrain.app import cache
-from geobrain.app.callbacks import GroupRecords, ScoreStore
+from geobrain.app.callbacks import GroupRecords, ScoreStore, _scores_to_store
 from geobrain.render import slice_render
 from geobrain.types import Geometry, SliceMeta
 
@@ -93,6 +94,99 @@ def test_download_geometry_empty_by_slice(
 
 def test_download_scores_no_scores(callbacks_by_name: dict[str, Callable[..., Any]]) -> None:
 	assert callbacks_by_name["download_scores"](1, None) is no_update
+
+
+def test_download_scores_empty_group_toasts_warning_and_downloads(
+	callbacks_by_name: dict[str, Callable[..., Any]], toast_ctx: dict[str, Any]
+) -> None:
+	store: ScoreStore = {"a": [{"Region ID": 1, "density": 2.0}], "b": []}
+	result = callbacks_by_name["download_scores"](1, store)
+	assert result is not no_update
+	assert _toast_color(toast_ctx) == "yellow"
+	assert "'b'" in str(toast_ctx)
+
+
+def test_download_scores_all_empty_toasts_error(
+	callbacks_by_name: dict[str, Callable[..., Any]], toast_ctx: dict[str, Any]
+) -> None:
+	store: ScoreStore = {"a": [], "b": []}
+	assert callbacks_by_name["download_scores"](1, store) is no_update
+	assert _toast_color(toast_ctx) == "red"
+
+
+def _downloaded_csv(result: dict[str, Any]) -> str:
+	content = result["content"]
+	return content if isinstance(content, str) else base64.b64decode(content).decode()
+
+
+def test_download_scores_grouped_store_equals_score_table_csv(
+	callbacks_by_name: dict[str, Callable[..., Any]], quint_dir: str, metadata_csv: str
+) -> None:
+	"""Downloading adds and removes nothing: same columns, order and rows."""
+	table = geobrain.score_table(
+		quint_dir, metadata_path=metadata_csv, metadata_sep=",", group_col="group"
+	)
+	store = _scores_to_store(table)
+	result = callbacks_by_name["download_scores"](1, store)
+	assert _downloaded_csv(result) == table.to_csv(index=False)
+
+
+def test_download_scores_ungrouped_store_downloads_as_is(
+	callbacks_by_name: dict[str, Callable[..., Any]], quint_dir: str
+) -> None:
+	table = geobrain.score_table(quint_dir)
+	result = callbacks_by_name["download_scores"](1, _scores_to_store(table))
+	assert "group_label" not in _downloaded_csv(result).splitlines()[0]
+	assert _downloaded_csv(result) == table.to_csv(index=False)
+
+
+@pytest.mark.parametrize("grouped", [True, False])
+def test_downloaded_scores_reload_to_the_same_store(
+	callbacks_by_name: dict[str, Callable[..., Any]],
+	quint_dir: str,
+	metadata_csv: str,
+	grouped: bool,
+) -> None:
+	"""download -> upload round trip gives back the store it started from.
+
+	Values are compared with a tolerance: pandas' default CSV float parser can
+	differ from the written value in the last digit.
+	"""
+	table = geobrain.score_table(
+		quint_dir,
+		metadata_path=metadata_csv if grouped else None,
+		metadata_sep=",",
+		group_col="group" if grouped else None,
+	)
+	store = _scores_to_store(table)
+	csv = _downloaded_csv(callbacks_by_name["download_scores"](1, store))
+	reloaded, _ = callbacks_by_name["load_cached_scores"](
+		_data_url(csv.encode(), mime="text/csv"), "region_scores.csv"
+	)
+	assert isinstance(reloaded, dict)
+	assert list(reloaded) == list(store)
+	for group, records in store.items():
+		pd.testing.assert_frame_equal(pd.DataFrame(reloaded[group]), pd.DataFrame(records))
+
+
+def test_downloaded_scores_keep_ungrouped_animals_on_reload(
+	callbacks_by_name: dict[str, Callable[..., Any]], quint_dir: str, tmp_path: Path
+) -> None:
+	"""Animals without a group get MISSING_GROUP, so their rows survive download -> upload."""
+	meta = tmp_path / "partial_meta.csv"
+	meta.write_text("animal,group\nA1,control\nA2,control\n", encoding="utf-8")
+	table = geobrain.score_table(
+		quint_dir, metadata_path=str(meta), metadata_sep=",", group_col="group"
+	)
+	store = _scores_to_store(table)
+	assert geobrain.MISSING_GROUP in store
+	csv = _downloaded_csv(callbacks_by_name["download_scores"](1, store))
+	reloaded, _ = callbacks_by_name["load_cached_scores"](
+		_data_url(csv.encode(), mime="text/csv"), "region_scores.csv"
+	)
+	assert isinstance(reloaded, dict)
+	assert list(reloaded) == list(store)
+	assert len(reloaded[geobrain.MISSING_GROUP]) == len(store[geobrain.MISSING_GROUP]) > 0
 
 
 # --------------------------------------------------------------------------- #

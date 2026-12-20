@@ -11,6 +11,7 @@ from typing import Any, Never
 import numpy as np
 import pandas as pd
 import pytest
+from brainglobe_atlasapi import list_atlases
 
 import geobrain.brainglobe_atlas as atlas_module
 from geobrain.brainglobe_atlas import BrainGlobeAtlas
@@ -68,7 +69,7 @@ def use_fake_atlas(monkeypatch: pytest.MonkeyPatch) -> Callable[..., SimpleNames
 
 	def install(**kwargs: Any) -> SimpleNamespace:
 		fake = _fake_atlas(**kwargs)
-		monkeypatch.setattr(atlas_module, "_BGAtlas", lambda name: fake)
+		monkeypatch.setattr(atlas_module, "_load_atlas", lambda name: fake)
 		return fake
 
 	return install
@@ -233,13 +234,11 @@ def test_list_available_atlases_merges_remote_and_downloaded(
 	monkeypatch: pytest.MonkeyPatch,
 ) -> None:
 	monkeypatch.setattr(
-		atlas_module.list_atlases,
+		list_atlases,
 		"get_all_atlases_lastversions",
 		lambda: {"allen_mouse_25um": "3.0", "admba_3d_p14_mouse_16.752um": "3.0"},
 	)
-	monkeypatch.setattr(
-		atlas_module.list_atlases, "get_downloaded_atlases", lambda: ["whs_sd_rat_39um"]
-	)
+	monkeypatch.setattr(list_atlases, "get_downloaded_atlases", lambda: ["whs_sd_rat_39um"])
 	atlas_module.list_available_atlases.cache_clear()
 	try:
 		catalog = atlas_module.list_available_atlases()
@@ -260,8 +259,8 @@ def test_list_available_atlases_offline_falls_back_to_allen_mouse(
 	def _offline() -> Never:
 		raise ConnectionError("no network")
 
-	monkeypatch.setattr(atlas_module.list_atlases, "get_all_atlases_lastversions", _offline)
-	monkeypatch.setattr(atlas_module.list_atlases, "get_downloaded_atlases", lambda: [])
+	monkeypatch.setattr(list_atlases, "get_all_atlases_lastversions", _offline)
+	monkeypatch.setattr(list_atlases, "get_downloaded_atlases", lambda: [])
 	atlas_module.list_available_atlases.cache_clear()
 	try:
 		catalog = atlas_module.list_available_atlases()

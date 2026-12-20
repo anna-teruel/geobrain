@@ -33,7 +33,7 @@ from geobrain.io import (
 	save_slices,
 	validate_quantification,
 )
-from geobrain.metadata import MetadataConfig
+from geobrain.metadata import MISSING_GROUP, MetadataConfig
 from geobrain.render.publication import publication_figure, slices_in_range
 from geobrain.render.slice_render import (
 	decode_geometry,
@@ -90,6 +90,7 @@ __all__ = [
 	"register_loader",
 	"get_supported_source_software",
 	"load_quantification",
+	"MISSING_GROUP",
 	"MetadataConfig",
 	"compute_animal_region_counts",
 	"find_animal_id",

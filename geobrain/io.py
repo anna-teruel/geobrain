@@ -62,6 +62,36 @@ def load_atlas(
 	return BrainGlobeAtlas(atlas_name)
 
 
+_SEP_CANDIDATES = (";", ",", "\t", "|")
+
+
+def detect_sep(path: str, default: str = ",") -> str:
+	"""Detect the delimiter of a delimited text file from its header line.
+
+	Picks the most frequent of ``;``, ``,``, tab and ``|`` in the first line;
+	ties go to the earliest in that order. If none occurs (for example a
+	single-column file or an empty file) the delimiter is irrelevant and
+	``default`` is returned.
+
+	Args:
+	    path: Path to the file.
+	    default: Returned when no candidate delimiter occurs in the header.
+
+	Returns:
+	    The detected delimiter.
+
+	Raises:
+	    ValueError: If the file cannot be read.
+	"""
+	try:
+		with open(path, encoding="utf-8", errors="ignore") as f:
+			header = f.readline()
+	except OSError as exc:
+		raise ValueError(f"Cannot read {path!r} to detect its separator: {exc}") from exc
+	best = max(_SEP_CANDIDATES, key=header.count)
+	return best if header.count(best) else default
+
+
 def load_score(
 	score_csv: str,
 ) -> pd.DataFrame:

@@ -1,13 +1,16 @@
 """Tests for scoring: loading, aggregation, and the individual score metrics."""
 
+import math
 import os
 from pathlib import Path
 
 import pandas as pd
 import pytest
 
+from geobrain.metadata import MISSING_GROUP
 from geobrain.scores import (
 	Scorer,
+	combine_group_scores,
 	compute_animal_region_counts,
 	find_animal_id,
 	load_refatlas_regions,
@@ -79,6 +82,28 @@ def test_relative_abundance_within(region_by_subject: pd.DataFrame) -> None:
 	assert z[315] == pytest.approx(1.0)
 	assert z[672] == pytest.approx(-1.0)
 	assert set(out["rel_abundance_method"]) == {"within"}
+
+
+def _within_z(monkeypatch: pytest.MonkeyPatch, totals: list[float]) -> list[float]:
+	"""Run the "within" z-score on given objects_total values."""
+	counts = pd.DataFrame({"Region ID": range(len(totals)), "objects_total": totals})
+	monkeypatch.setattr(Scorer, "region_counts", lambda self: counts)
+	out = Scorer(pd.DataFrame(), rel_abundance_method="within").relative_abundance()
+	return out["relative_abundance_z"].tolist()
+
+
+def test_relative_abundance_within_skips_nan(monkeypatch: pytest.MonkeyPatch) -> None:
+	z = _within_z(monkeypatch, [10.0, float("nan"), 30.0, 20.0])
+	# Non-NaN totals [10, 30, 20] -> mean 20, std(ddof=0) sqrt(200/3); NaN stays NaN.
+	std = (200 / 3) ** 0.5
+	assert z[0] == pytest.approx(-10 / std)
+	assert math.isnan(z[1])
+	assert z[2] == pytest.approx(10 / std)
+	assert z[3] == pytest.approx(0.0)
+
+
+def test_relative_abundance_within_zero_variance_is_nan(monkeypatch: pytest.MonkeyPatch) -> None:
+	assert all(math.isnan(v) for v in _within_z(monkeypatch, [5.0, 5.0, 5.0]))
 
 
 def test_relative_abundance_reference_uses_supplied_stats(region_by_subject: pd.DataFrame) -> None:
@@ -239,6 +264,31 @@ def test_scorer_compute_rejects_invalid_scores(
 		Scorer(region_by_subject).compute(bad)  # ty: ignore[invalid-argument-type] - on purpose
 
 
+# --- separator detection ----------------------------------------------------
+
+
+def test_load_refatlas_regions_sep_none_detects_per_file(tmp_path: Path) -> None:
+	(tmp_path / "01_RefAtlasRegions.csv").write_text(
+		"Region ID;Region name;Object count;Region area\n315;Isocortex;4;10\n", encoding="utf-8"
+	)
+	(tmp_path / "02_RefAtlasRegions.csv").write_text(
+		"Region ID,Region name,Object count,Region area\n315,Isocortex,6,10\n", encoding="utf-8"
+	)
+	out = load_refatlas_regions(str(tmp_path), sep=None)
+	assert list(out["Object count"]) == [4, 6]
+
+
+def test_score_table_example_with_default_metadata_sep() -> None:
+	example = Path(__file__).parent.parent / "examples" / "synthetic_mouse"
+	out = score_table(
+		str(example),
+		metadata_path=str(example / "metadata.csv"),
+		animal_col="animal",
+		group_col="group",
+	)
+	assert out["group_label"].nunique() > 1
+
+
 # --- score_table integration ------------------------------------------------
 
 
@@ -324,3 +374,44 @@ def test_save_scores_writes_table_matching_score_table(quint_dir: str, tmp_path:
 	expected = score_table(quint_dir, scores=["density"])
 	pd.testing.assert_frame_equal(returned.reset_index(drop=True), expected.reset_index(drop=True))
 	assert set(reloaded["Region ID"].dropna()) == {0, 315, 672, 997}
+
+
+# --- combine_group_scores ---------------------------------------------------
+
+
+def _records(n: int) -> list[dict]:
+	return [{"Region ID": i, "density": float(i)} for i in range(n)]
+
+
+def test_combine_group_scores_concatenates_records_as_they_are() -> None:
+	out = combine_group_scores({"a": _records(2), "b": _records(1)})
+	assert list(out.columns) == ["Region ID", "density"]
+	assert list(out["Region ID"]) == [0, 1, 0]
+	assert list(out.index) == [0, 1, 2]
+
+
+def test_combine_group_scores_keeps_existing_group_label() -> None:
+	labelled = {g: [{"group_label": g, **r} for r in _records(1)] for g in ("a", "b")}
+	out = combine_group_scores(labelled)
+	assert list(out.columns) == ["group_label", "Region ID", "density"]
+	assert list(out["group_label"]) == ["a", "b"]
+
+
+def test_combine_group_scores_empty_group_warns_and_is_skipped() -> None:
+	with pytest.warns(UserWarning, match="'b'"):
+		out = combine_group_scores({"a": _records(2), "b": []})
+	assert len(out) == 2
+
+
+def test_combine_group_scores_all_empty_raises() -> None:
+	with pytest.warns(UserWarning), pytest.raises(ValueError, match="No score records"):
+		combine_group_scores({"a": [], "b": []})
+	with pytest.raises(ValueError, match="No score records"):
+		combine_group_scores({})
+
+
+def test_score_table_ungrouped_animals_get_missing_sentinel(quint_dir: str, tmp_path: Path) -> None:
+	path = tmp_path / "partial_meta.csv"
+	path.write_text("animal,group\nA1,control\nA2,control\n", encoding="utf-8")
+	out = score_table(quint_dir, metadata_path=str(path), metadata_sep=",", group_col="group")
+	assert set(out["group_label"]) == {"control", MISSING_GROUP}

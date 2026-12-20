@@ -8,19 +8,15 @@ import threading
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from functools import cached_property, lru_cache
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 import pandas as pd
-
-# Aliased: GeoBrain's own BrainGlobeAtlas (below) wraps this class.
-from brainglobe_atlasapi import BrainGlobeAtlas as _BGAtlas
-from brainglobe_atlasapi import bg_atlas as _bg_atlas
-from brainglobe_atlasapi import core as _bg_core
-from brainglobe_atlasapi import list_atlases
-from brainglobe_atlasapi.atlas_name import AtlasName
-from brainglobe_atlasapi.descriptors import ATLAS_ORIENTATION
 from fsspec.callbacks import Callback
+
+if TYPE_CHECKING:
+	from brainglobe_atlasapi import BrainGlobeAtlas as _BGAtlas
+	from brainglobe_atlasapi.atlas_name import AtlasName
 
 # BrainGlobe metadata stores the binomial name; GeoBrain's coordinate
 # system (coord_system._require_mouse) uses common names.
@@ -87,6 +83,9 @@ def list_available_atlases() -> pd.DataFrame:
 	    (see atlas_species_from_name), resolution_um (float), downloaded
 	    (bool). Sorted by species, atlas and resolution.
 	"""
+	# Imported here: brainglobe_atlasapi is slow to import and most jobs never need it.
+	from brainglobe_atlasapi import list_atlases
+
 	try:
 		remote = list(list_atlases.get_all_atlases_lastversions())
 	# OSError: offline / no cache; configparser.Error, KeyError: captive-portal
@@ -142,7 +141,9 @@ def download_progress(on_progress: Callable[[int, int], None]) -> Generator[None
 	def callback(*args: Any, **kwargs: Any) -> Callback:  # noqa: ANN401 - TqdmCallback's signature
 		return Callback(hooks={"geobrain": lambda size, value, **_: on_progress(value, size)})
 
-	modules = [m for m in (_bg_atlas, _bg_core) if hasattr(m, "TqdmCallback")]
+	from brainglobe_atlasapi import bg_atlas, core
+
+	modules = [m for m in (bg_atlas, core) if hasattr(m, "TqdmCallback")]
 	with _PROGRESS_LOCK:
 		originals = [m.TqdmCallback for m in modules]
 		for module in modules:
@@ -152,6 +153,14 @@ def download_progress(on_progress: Callable[[int, int], None]) -> Generator[None
 		finally:
 			for module, original in zip(modules, originals):
 				setattr(module, "TqdmCallback", original)
+
+
+def _load_atlas(atlas_name: str) -> "_BGAtlas":
+	"""Construct brainglobe_atlasapi's atlas (downloads on first use); tests patch this."""
+	from brainglobe_atlasapi import BrainGlobeAtlas as BGAtlas
+
+	# BrainGlobe types names as a fixed Literal; it validates runtime names itself.
+	return BGAtlas(cast("AtlasName", atlas_name))
 
 
 class BrainGlobeAtlas:
@@ -176,8 +185,9 @@ class BrainGlobeAtlas:
 	"""
 
 	def __init__(self, atlas_name: str) -> None:
-		# BrainGlobe types names as a fixed Literal; it validates runtime names itself.
-		self._atlas = _BGAtlas(cast(AtlasName, atlas_name))
+		from brainglobe_atlasapi.descriptors import ATLAS_ORIENTATION
+
+		self._atlas = _load_atlas(atlas_name)
 
 		origin = "".join(self._atlas.space.origin)
 		if origin != ATLAS_ORIENTATION:

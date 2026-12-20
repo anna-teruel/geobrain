@@ -14,6 +14,7 @@ from pydantic import ValidationError
 import geobrain.io as geobrain_io
 from geobrain.io import (
 	SCORE_INPUT,
+	detect_sep,
 	figure_to_bytes,
 	from_table,
 	get_supported_source_software,
@@ -316,3 +317,34 @@ def test_load_quantification_validates_loader_output(clean_registry: None) -> No
 	register_loader("Broken")(lambda path: _raw())  # forgot from_table: no area_unit
 	with pytest.raises(ValueError, match="area_unit"):
 		load_quantification("x", source_software="Broken")
+
+
+# --- detect_sep -------------------------------------------------------------
+
+
+@pytest.mark.parametrize("sep", [";", ",", "\t", "|"])
+def test_detect_sep_picks_header_delimiter(tmp_path: Path, sep: str) -> None:
+	path = tmp_path / "f.csv"
+	path.write_text(sep.join(["a", "b", "c"]) + "\n1" + sep + "2" + sep + "3\n", encoding="utf-8")
+	assert detect_sep(str(path)) == sep
+
+
+def test_detect_sep_most_frequent_wins(tmp_path: Path) -> None:
+	path = tmp_path / "f.csv"
+	path.write_text("Region name;a, b, c;d\n", encoding="utf-8")  # 2 ';' vs 2 ',' -> tie -> ';'
+	assert detect_sep(str(path)) == ";"
+	path.write_text("a;b,c,d\n", encoding="utf-8")
+	assert detect_sep(str(path)) == ","
+
+
+@pytest.mark.parametrize("content", ["only_one_column\n1\n", ""])
+def test_detect_sep_falls_back_to_comma(tmp_path: Path, content: str) -> None:
+	path = tmp_path / "f.csv"
+	path.write_text(content, encoding="utf-8")
+	assert detect_sep(str(path)) == ","
+	assert detect_sep(str(path), default=";") == ";"
+
+
+def test_detect_sep_unreadable_file_raises(tmp_path: Path) -> None:
+	with pytest.raises(ValueError, match="Cannot read"):
+		detect_sep(str(tmp_path / "missing.csv"))

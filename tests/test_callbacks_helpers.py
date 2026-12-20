@@ -130,8 +130,10 @@ def test_scores_to_store_dataframe_with_group_label_splits_and_combines() -> Non
 	)
 	store = cb._scores_to_store(df)
 	assert set(store) == {"control", "treated", cb.COMBINED_GROUP_LABEL}
-	# group_label column is dropped from the per-group records
-	assert "group_label" not in store["control"][0]
+	# the group_label column stays in the per-group records; the mean has none
+	assert store["control"][0]["group_label"] == "control"
+	assert store["treated"][0]["group_label"] == "treated"
+	assert "group_label" not in store[cb.COMBINED_GROUP_LABEL][0]
 
 
 def test_scores_to_store_single_group_label_no_combined() -> None:

@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import uuid
+import warnings
 import zipfile
 from collections.abc import Callable
 
@@ -154,7 +155,10 @@ def _records_for(scores: ScoreStore | None, group: str | None) -> GroupRecords:
 def _combine_groups_mean(groups: dict[str, pd.DataFrame]) -> pd.DataFrame:
 	"""Per-region mean of every numeric score column across all groups.
 
-	Region name is carried over from the first group a region appears in.
+	Region name is carried over from the first group a region appears in. The
+	result has no ``group_label``: it mixes every group, so any single label
+	would mislead (the string column is skipped by ``numeric_only``). It is never
+	persisted.
 	"""
 	all_df = pd.concat(groups.values(), ignore_index=True)
 	mean_df = all_df.groupby("Region ID", as_index=False).mean(numeric_only=True)
@@ -170,15 +174,13 @@ def _scores_to_store(result: pd.DataFrame | dict[str, pd.DataFrame]) -> ScoreSto
 	combined ``"All (mean)"`` entry (per-region mean across groups) whenever
 	there is more than one group. Accepts either a ``{group: df}`` dict (grouped
 	``score_table`` output) or a single DataFrame - a loaded CSV is split back
-	into groups on its ``group_label`` column when present.
+	into groups on its ``group_label`` column when present. Each group's records
+	keep that column, so a download reproduces the ``score_table`` output.
 	"""
 	if isinstance(result, dict):
 		groups = {str(k): v for k, v in result.items()}
 	elif "group_label" in result.columns:
-		groups = {
-			str(g): sub.drop(columns=["group_label"])
-			for g, sub in result.groupby("group_label", sort=False)
-		}
+		groups = {str(g): sub for g, sub in result.groupby("group_label", sort=False)}
 	else:
 		groups = {"All": result}
 
@@ -192,8 +194,8 @@ def _resolve_sep(value: str | None, data_dir: str) -> str:
 	"""Resolve the CSV delimiter, auto-detecting from the data when unset.
 
 	QUINT ``*_RefAtlasRegions.csv`` exports are semicolon-separated, but users
-	often assume comma. Rather than trust a hand-typed field, sniff the header of
-	the first file and pick the most frequent of ``; , \\t``. Common aliases
+	often assume comma. Rather than trust a hand-typed field, detect it from the
+	header of the first file (``geobrain.io.detect_sep``). Common aliases
 	("auto", "tab", "\\t") are also accepted.
 	"""
 	aliases = {"tab": "\t", "\\t": "\t", "semicolon": ";", "comma": ","}
@@ -206,13 +208,9 @@ def _resolve_sep(value: str | None, data_dir: str) -> str:
 	if not files:
 		return ";"
 	try:
-		with open(files[0], "r", encoding="utf-8", errors="ignore") as f:
-			header = f.readline()
-	except OSError:
+		return geobrain.io.detect_sep(files[0], default=";")
+	except ValueError:
 		return ";"
-	counts = {";": header.count(";"), ",": header.count(","), "\t": header.count("\t")}
-	best = max(counts, key=counts.__getitem__)
-	return best if counts[best] > 0 else ";"
 
 
 def _parse_cols(text: str | None) -> str | list[str] | None:
@@ -737,20 +735,24 @@ def register_callbacks(app: Dash) -> None:
 	) -> dict[str, object] | NoUpdate:
 		"""Serialize the computed scores to CSV and stream them as a download.
 
-		Multiple groups are concatenated into one file with a ``group_label``
-		column; a single ungrouped table is written as-is. The derived
-		``"All (mean)"`` entry is not persisted - it is recomputed on load.
+		The groups' records are concatenated as they are by
+		``geobrain.scores.combine_group_scores``. Empty
+		groups are skipped with a warning toast; if all are empty nothing is
+		downloaded and an error toast is shown. The derived ``"All (mean)"``
+		entry is not persisted - it is recomputed on load.
 		"""
 		if not scores:
 			return no_update
 		groups = {k: v for k, v in scores.items() if k != COMBINED_GROUP_LABEL}
-		frames = []
-		for group, records in groups.items():
-			df = pd.DataFrame(records)
-			if len(groups) > 1:
-				df.insert(0, "group_label", group)
-			frames.append(df)
-		out = pd.concat(frames, ignore_index=True)
+		try:
+			with warnings.catch_warnings(record=True) as caught:
+				warnings.simplefilter("always")
+				out = geobrain.scores.combine_group_scores(groups)
+		except ValueError as exc:
+			_notify(str(exc), "error")
+			return no_update
+		for w in caught:
+			_notify(str(w.message), "warning")
 		return dcc.send_data_frame(out.to_csv, "region_scores.csv", index=False)
 
 	@app.callback(
