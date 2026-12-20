@@ -4,8 +4,9 @@
  * The brain figure, the results table and the slice label are all assembled in
  * the browser from compact `dcc.Store` payloads, so dragging the slice slider
  * or toggling the score/colorscale gives immediate feedback with no server
- * round-trip. Geometry (polygon rings) is built once on the server; here we only
- * look up each region's value and interpolate a fill color.
+ * round-trip. Geometry (polygon rings) is built once on the server in a compact
+ * wire format (slice_render.encode_geometry); here we decode a slice once, then
+ * only look up each region's value and interpolate a fill color.
  */
 
 window.dash_clientside = window.dash_clientside || {};
@@ -33,9 +34,12 @@ function pickRecords(scores, group) {
 }
 
 // Groups to draw: the picked one, or every real group for the side-by-side option.
+// Empty groups get no panel (mirrors non_empty_groups in slice_render.py); if all
+// are empty, fall back to one plain atlas panel, as with no score records.
 function panelGroups(scores, group) {
 	if (group !== SIDE_BY_SIDE || !scores) return [group];
-	return Object.keys(scores).filter((g) => g !== COMBINED_GROUP);
+	const real = Object.keys(scores).filter((g) => g !== COMBINED_GROUP && scores[g].length);
+	return real.length ? real : [group];
 }
 
 function buildValueMap(records, valueCol) {
@@ -73,6 +77,92 @@ function colorFromStops(value, stops, vmin, vmax) {
 	const last = stops[stops.length - 1][1];
 	return `rgb(${last[0]},${last[1]},${last[2]})`;
 }
+
+// ---- geometry decoding ----
+
+// Decode one region's path (see slice_render.encode_geometry): per ring
+// `M{x} {y}` then `l{dx} {dy}` per further point, then `z`; integers, coordinate
+// = int / scale. Returns Float64Arrays with a NaN gap after every ring (plotly
+// breaks the path, and the fill, at non-numeric values), cd = rid per point.
+function decodePath(path, scale, rid) {
+	const n = path.length;
+	let slots = 0;
+	for (let i = 0; i < n; i++) {
+		const c = path.charCodeAt(i);
+		if (c === 77 || c === 108 || c === 122) slots++; // M, l, z: a point or a gap
+	}
+	const x = new Float64Array(slots);
+	const y = new Float64Array(slots);
+	const cd = new Float64Array(slots);
+	let k = 0;
+	let cx = 0;
+	let cy = 0;
+	let i = 0;
+	const num = () => {
+		while (path.charCodeAt(i) === 32) i++;
+		let neg = false;
+		if (path.charCodeAt(i) === 45) {
+			neg = true;
+			i++;
+		}
+		let v = 0;
+		for (let c = path.charCodeAt(i); c >= 48 && c <= 57; c = path.charCodeAt(++i)) v = v * 10 + (c - 48);
+		return neg ? -v : v;
+	};
+	while (i < n) {
+		const c = path.charCodeAt(i++);
+		if (c === 77) {
+			cx = num();
+			cy = num();
+		} else if (c === 108) {
+			cx += num();
+			cy += num();
+		} else if (c === 122) {
+			x[k] = NaN;
+			y[k] = NaN;
+			cd[k++] = NaN;
+			continue;
+		} else {
+			continue;
+		}
+		x[k] = cx / scale;
+		y[k] = cy / scale;
+		cd[k++] = rid;
+	}
+	return { x: x, y: y, cd: cd };
+}
+
+// geometry object -> Map(slice key -> decoded regions). Each slice is decoded
+// once and the same arrays are handed to every render: Plotly.react compares
+// data arrays by reference, so a recolor skips recalculating the geometry.
+const decodedCache = new WeakMap();
+
+// Regions of one slice as [{rid, name, x, y, cd}], [] for an unknown slice.
+function decodeSlice(geometry, sliceIndex) {
+	let slices = decodedCache.get(geometry);
+	if (!slices) {
+		slices = new Map();
+		decodedCache.set(geometry, slices);
+	}
+	const key = String(sliceIndex);
+	let regions = slices.get(key);
+	if (!regions) {
+		const names = geometry.names || {};
+		regions = (geometry.by_slice[key] || []).map((entry) => {
+			const rid = entry[0];
+			const d = decodePath(entry[1], geometry.scale, rid);
+			return { rid: rid, name: names[rid] !== undefined ? names[rid] : String(rid), x: d.x, y: d.y, cd: d.cd };
+		});
+		slices.set(key, regions);
+	}
+	return regions;
+}
+
+// The colorbar trace's data arrays are shared constants: Plotly.react compares
+// them by reference, and a fresh array per render would force a full recalc of
+// every region trace. The scale comes from cmin/cmax, so the values are inert.
+const COLORBAR_XY = [null, null];
+const COLORBAR_COLOR = [0, 1];
 
 function emptyFigure(message) {
 	return {
@@ -118,6 +208,8 @@ function autoRange(valueMaps, vmin, vmax) {
 }
 
 window.dash_clientside.geobrain = {
+	decodeSlice: decodeSlice, // also used by tests/test_render_parity.py
+
 	// Coalesce rapid slider drags to one render per animation frame. Each call
 	// stashes the latest inputs; a single requestAnimationFrame then rebuilds
 	// with the newest values and patches the existing plot via Plotly.react. Fast
@@ -155,7 +247,7 @@ window.dash_clientside.geobrain = {
 		}
 		const pos = Math.max(0, Math.min(slices.length - 1, sliderVal || 0));
 		const sliceIndex = slices[pos].slice_index;
-		const regions = geometry.by_slice[String(sliceIndex)] || [];
+		const regions = decodeSlice(geometry, sliceIndex);
 		if (!regions.length) return emptyFigure("No regions on this slice");
 		const dims = geometry.dims;
 
@@ -197,29 +289,15 @@ window.dash_clientside.geobrain = {
 				: staticMode
 					? staticFill
 					: colorFromStops(value, stops, vmin, vmax);
-			const xs = [];
-			const ys = [];
-			const cd = [];
-			for (let r = 0; r < region.rings.length; r++) {
-				const ring = region.rings[r];
-				for (let p = 0; p < ring.length; p++) {
-					xs.push(ring[p][0]);
-					ys.push(ring[p][1]);
-					cd.push(region.rid);
-				}
-				xs.push(null);
-				ys.push(null);
-				cd.push(null);
-			}
 			const vTxt = isNum(value) ? Number(value).toFixed(3) : "n/a";
 			const groupTxt = groups.length > 1 ? `Group: ${groups[panel]}<br>` : "";
 			traces.push({
 				type: "scatter",
-				x: xs,
-				y: ys,
+				x: region.x,
+				y: region.y,
 				xaxis: "x" + axis,
 				yaxis: "y" + axis,
-				customdata: cd,
+				customdata: region.cd,
 				mode: "lines",
 				fill: "toself",
 				fillcolor: fill,
@@ -231,17 +309,18 @@ window.dash_clientside.geobrain = {
 			});
 		}
 
-		// Invisible colorbar trace - omitted in static mode (colormap is off).
-		if (!staticMode) {
+		// Invisible colorbar trace - omitted in static mode (colormap is off) and
+		// when no panel has a numeric value (nothing to scale).
+		if (!staticMode && valueMaps.some((m) => Object.values(m).some(isNum))) {
 			const plotlyScale = stops.map((s) => [s[0], `rgb(${s[1][0]},${s[1][1]},${s[1][2]})`]);
 			traces.push({
 				type: "scatter",
-				x: [null, null],
-				y: [null, null],
+				x: COLORBAR_XY,
+				y: COLORBAR_XY,
 				mode: "markers",
 				marker: {
 					size: 0,
-					color: [vmin, vmax],
+					color: COLORBAR_COLOR,
 					colorscale: plotlyScale,
 					cmin: vmin,
 					cmax: vmax,
@@ -253,18 +332,10 @@ window.dash_clientside.geobrain = {
 			});
 		}
 
-		// Pixel-space geometry: fix the frame to the slice dimensions and put
-		// the dorsal side up via a reversed y-range (top = row 0). Cached lon/lat
-		// geometry has no dims and is already y-up, so it just autoranges.
-		let xaxis;
-		let yaxis;
-		if (dims && dims.w && dims.h) {
-			xaxis = { visible: false, range: [0, dims.w], constrain: "range" };
-			yaxis = { visible: false, range: [dims.h, 0], scaleanchor: "x", constrain: "range" };
-		} else {
-			xaxis = { visible: false };
-			yaxis = { visible: false, scaleanchor: "x" };
-		}
+		// Fix the frame to the slice dimensions and put the dorsal side up via
+		// a reversed y-range (top = row 0).
+		const xaxis = { visible: false, range: [0, dims.w], constrain: "range" };
+		const yaxis = { visible: false, range: [dims.h, 0], scaleanchor: "x", constrain: "range" };
 
 		const layout = {
 			uirevision: geometry.orientation || "brain",
@@ -339,7 +410,7 @@ window.dash_clientside.geobrain = {
 			return hint("Regions and their scores appear here once scores are computed.");
 		}
 		const pos = Math.max(0, Math.min(slices.length - 1, sliderVal || 0));
-		const regions = geometry.by_slice[String(slices[pos].slice_index)] || [];
+		const regions = decodeSlice(geometry, slices[pos].slice_index);
 		const present = new Set(regions.map((r) => r.rid));
 
 		if (!stops || !stops.length) stops = FALLBACK_STOPS;
@@ -422,8 +493,8 @@ window.dash_clientside.geobrain = {
 	pipeline: function (atlasName, slices, geometry, scores, exportStatus) {
 		const nSlices = (slices || []).length;
 		const nGroups = Object.keys(scores || {}).filter((g) => g !== COMBINED_GROUP).length;
-		// Loaded GeoJSON carries its own geometry, so it satisfies the atlas step too.
-		const atlas = atlasName || (nSlices ? "From GeoJSON" : "Not loaded");
+		// A loaded geometry file carries its own slices, so it satisfies the atlas step too.
+		const atlas = atlasName || (nSlices ? "From file" : "Not loaded");
 		const sl = nSlices ? `${nSlices} ${(geometry && geometry.orientation) || "loaded"}` : "Not built";
 		const sc = nGroups ? `${nGroups} group${nGroups === 1 ? "" : "s"}` : "Not computed";
 		const ex = nGroups ? "Ready" : "Nothing to export";

@@ -74,10 +74,10 @@ This enables **Step 2**.
 
 ### "Saved files" (resume a previous session)
 If you already exported geometry and/or scores before, skip the atlas entirely:
-- **Slice GeoJSON** — drop or pick a `brain_slices.geojson` you saved in Step 2.
-  This reconstructs the slices and populates the slider. Every feature needs a
-  `Region ID`, a `slice_index` and 2D Polygon/MultiPolygon geometry; otherwise a
-  red toast names the first field that is missing or wrong.
+- **Slice geometry** — drop or pick a `brain_slices.json` you saved in Step 2
+  (or one written by `geobrain.save_geometry`). This reconstructs the slices and
+  populates the slider. A file that is not in that format is rejected with a red
+  toast naming the first field that is missing or wrong.
 - **Scores** — drop or pick a `region_scores.csv` you saved in Step 3. It needs
   a `Region ID` column and at least one score column
   (`relative_abundance_z`, `frequency` or `density`).
@@ -103,8 +103,8 @@ Defines which slices to cut and turns the atlas volume into polygon geometry.
    (default) gives clean curved outlines, *Detailed* keeps smaller regions
    and finer edges at the cost of build time and file size.
 4. Click **Build slices**. A progress bar reports each slice as it's built.
-5. **Save GeoJSON** (optional) — downloads the geometry as
-   `brain_slices.geojson` so you can reload it later via Step 1's "Saved files"
+5. **Save geometry** (optional) — downloads the geometry as
+   `brain_slices.json` so you can reload it later via Step 1's "Saved files"
    tab.
 
 Once slices exist, the brain figure appears on the stage and the **slice slider
@@ -204,14 +204,14 @@ change the export. See
 
 **Fresh run**
 1. Step 1 → Load atlas at your resolution.
-2. Step 2 → set orientation + mm range → Build slices (Save GeoJSON if you want
+2. Step 2 → set orientation + mm range → Build slices (Save geometry if you want
    to reuse them).
 3. Step 3 → point at your QUINT folder + metadata → Compute scores (Save CSV if
    you want to reuse them).
 4. Close the dialog, explore, and export figures.
 
 **Resume from saved files**
-1. Step 1 → "Saved files" → load your `brain_slices.geojson` and
+1. Step 1 → "Saved files" → load your `brain_slices.json` and
    `region_scores.csv`.
 2. Explore and export — no atlas processing needed.
 
@@ -250,7 +250,7 @@ toast confirms `Cache cleared.`). Use it to start over without restarting the
 app.
 
 It only clears the working session; it does **not** delete any files you already
-exported or saved (`brain_slices.geojson`, `region_scores.csv`, exported
+exported or saved (`brain_slices.json`, `region_scores.csv`, exported
 figures).
 
 ---
