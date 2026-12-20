@@ -13,17 +13,12 @@ class MetadataConfig:
 	Configuration for loading metadata of experimental groups
 
 	Args:
-	    metadata_path : str | None, default=None
-	        Path to a metadata CSV file. For now, only csv is supported.
-	    sep : str | None, default=None
-	        Metadata file separator passed to pandas.read_csv().
-	    animal_col : str, default="id"
-	        Column used to identify individuals and merge metadata with
+	    metadata_path: Path to a metadata CSV file. For now, only csv is supported.
+	    sep: Metadata file separator passed to pandas.read_csv().
+	    animal_col: Column used to identify individuals and merge metadata with
 	        QUINT-derived data.
-	    group_col : str | list[str] | None, default=None
-	        Metadata column(s) used to define experimental groups.
-	    group_name_sep : str, default="_"
-	        Separator used when combining multiple grouping columns into
+	    group_col: Metadata column(s) used to define experimental groups.
+	    group_name_sep: Separator used when combining multiple grouping columns into
 	        a single group label.
 	"""
 
@@ -38,12 +33,10 @@ class MetadataConfig:
 		Load metadata from disk.
 
 		Returns:
-		    pd.DataFrame | None
-		        Metadata table. Returns None if metadata_path is None.
+		    Metadata table. Returns None if metadata_path is None.
 
 		Raises:
-		    KeyError
-		        If animal_col is not present in the metadata file.
+		    KeyError: If animal_col is not present in the metadata file.
 		"""
 		if self.metadata_path is None:
 			return None
@@ -67,9 +60,8 @@ class MetadataConfig:
 		Normalize group_col into a list of column names.
 
 		Returns:
-		    list[str] | None
-		        Grouping columns as a list, or None if no grouping
-		        was requested.
+		    Grouping columns as a list, or None if no grouping
+		    was requested.
 		"""
 		if self.group_col is None:
 			return None
@@ -91,17 +83,14 @@ class MetadataConfig:
 		created by concatenating the grouping columns.
 
 		Args:
-		    df : pd.DataFrame
-		        Input dataframe containing one row per animal.
+		    df: Input dataframe containing one row per animal.
 
 		Returns:
-		    tuple[pd.DataFrame, list[str] | None]
-		        - Dataframe with metadata merged and optional group labels.
-		        - List of grouping columns used, or None.
+		    - Dataframe with metadata merged and optional group labels.
+		    - List of grouping columns used, or None.
 
 		Raises:
-		    KeyError
-		        If one or more grouping columns are not present after
+		    KeyError: If one or more grouping columns are not present after
 		        merging metadata.
 		"""
 		meta = self.load()

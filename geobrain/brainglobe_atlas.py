@@ -5,9 +5,10 @@ Integration of the BrainGlobe atlas API into GeoBrain
 import configparser
 import re
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from functools import cached_property, lru_cache
+from typing import Any, cast
 
 import numpy as np
 import pandas as pd
@@ -17,6 +18,7 @@ from brainglobe_atlasapi import BrainGlobeAtlas as _BGAtlas
 from brainglobe_atlasapi import bg_atlas as _bg_atlas
 from brainglobe_atlasapi import core as _bg_core
 from brainglobe_atlasapi import list_atlases
+from brainglobe_atlasapi.atlas_name import AtlasName
 from brainglobe_atlasapi.descriptors import ATLAS_ORIENTATION
 from fsspec.callbacks import Callback
 
@@ -80,11 +82,10 @@ def list_available_atlases() -> pd.DataFrame:
 	for the lifetime of the process.
 
 	Returns:
-	    pd.DataFrame
-	        Columns: name (full atlas name, e.g. "allen_mouse_25um"),
-	        atlas (name without resolution, e.g. "allen_mouse"), species
-	        (see atlas_species_from_name), resolution_um (float), downloaded
-	        (bool). Sorted by species, atlas and resolution.
+	    Columns: name (full atlas name, e.g. "allen_mouse_25um"),
+	    atlas (name without resolution, e.g. "allen_mouse"), species
+	    (see atlas_species_from_name), resolution_um (float), downloaded
+	    (bool). Sorted by species, atlas and resolution.
 	"""
 	try:
 		remote = list(list_atlases.get_all_atlases_lastversions())
@@ -120,7 +121,7 @@ _PROGRESS_LOCK = threading.Lock()
 
 
 @contextmanager
-def download_progress(on_progress: Callable[[int, int], None]):
+def download_progress(on_progress: Callable[[int, int], None]) -> Generator[None, None, None]:
 	"""
 	Report BrainGlobe downloads made inside the block to
 	``on_progress(done, total)``, counted in files per download batch (the
@@ -138,19 +139,19 @@ def download_progress(on_progress: Callable[[int, int], None]):
 	once BrainGlobeAtlas honours it again.
 	"""
 
-	def callback(*args, **kwargs):
+	def callback(*args: Any, **kwargs: Any) -> Callback:  # noqa: ANN401 - TqdmCallback's signature
 		return Callback(hooks={"geobrain": lambda size, value, **_: on_progress(value, size)})
 
 	modules = [m for m in (_bg_atlas, _bg_core) if hasattr(m, "TqdmCallback")]
 	with _PROGRESS_LOCK:
 		originals = [m.TqdmCallback for m in modules]
 		for module in modules:
-			module.TqdmCallback = callback
+			setattr(module, "TqdmCallback", callback)  # third-party module attribute
 		try:
 			yield
 		finally:
 			for module, original in zip(modules, originals):
-				module.TqdmCallback = original
+				setattr(module, "TqdmCallback", original)
 
 
 class BrainGlobeAtlas:
@@ -161,23 +162,22 @@ class BrainGlobeAtlas:
 
 	The annotation volume uses BrainGlobe's standard axis order
 	(ATLAS_ORIENTATION, "asr": axis 0 = AP, axis 1 = DV, axis 2 = LR), which
-	is what get_slice_view and app.figure._screen_xy index by.
+	is what get_slice_view indexes by.
 
 	Args:
-	    atlas_name : str
-	        Name of a BrainGlobe atlas, e.g. "allen_mouse_25um" or
+	    atlas_name: Name of a BrainGlobe atlas, e.g. "allen_mouse_25um" or
 	        "allen_human_500um". Downloaded into BrainGlobe's own local
 	        cache (~/.brainglobe) on first use.
 
 	Raises:
-	    ValueError
-	        If the atlas is not in BrainGlobe's standard axis order
+	    ValueError: If the atlas is not in BrainGlobe's standard axis order
 	        (ATLAS_ORIENTATION). Every BrainGlobe v3 atlas is, so this only
 	        guards against custom atlases or a future BrainGlobe change.
 	"""
 
 	def __init__(self, atlas_name: str) -> None:
-		self._atlas = _BGAtlas(atlas_name)
+		# BrainGlobe types names as a fixed Literal; it validates runtime names itself.
+		self._atlas = _BGAtlas(cast(AtlasName, atlas_name))
 
 		origin = "".join(self._atlas.space.origin)
 		if origin != ATLAS_ORIENTATION:
@@ -213,7 +213,7 @@ class BrainGlobeAtlas:
 		`structure_df` schema.
 
 		IDs are plain Python ints and the root's parent is None (not NaN),
-		so the values serialize cleanly into GeoJSON properties.
+		so the values serialize cleanly into JSON.
 
 		The parent ID is taken from structure_id_path rather than
 		parent_structure_id: brainglobe_atlasapi up to 3.0.2 reads the latter
@@ -224,9 +224,8 @@ class BrainGlobeAtlas:
 		parent_structure_id can be read directly.
 
 		Returns:
-		    pd.DataFrame
-		        Columns: id, acronym, name, parent_structure_id,
-		        structure_id_path, color_hex_triplet.
+		    Columns: id, acronym, name, parent_structure_id,
+		    structure_id_path, color_hex_triplet.
 		"""
 		rows = []
 		for node in self._atlas.structures.values():
@@ -257,15 +256,15 @@ class BrainGlobeAtlas:
 		atlases are anisotropic, e.g. kocher_bumblebee_2.542um is
 		(2.542, 1.2407, 1.2407).
 		"""
-		return tuple(float(r) for r in self._atlas.resolution)
+		ap, dv, lr = self._atlas.resolution
+		return float(ap), float(dv), float(lr)
 
 	@property
 	def resolution_um(self) -> float:
 		"""Isotropic voxel size in microns.
 
 		Raises:
-		    ValueError
-		        If the atlas is anisotropic; use voxel_size_um instead.
+		    ValueError: If the atlas is anisotropic; use voxel_size_um instead.
 		"""
 		voxel = self.voxel_size_um
 		if len(set(voxel)) != 1:

@@ -1,5 +1,5 @@
 """
-Load and save GeoBrain data: atlases, GeoJSON, score tables, figures and
+Load and save GeoBrain data: atlases, slice geometry, score tables, figures and
 quantification data.
 
 Quantification data (objects counted per animal and brain region) comes from
@@ -10,16 +10,25 @@ table, SCORE_INPUT, which is what scoring uses.
 import json
 import os
 import warnings
-from collections.abc import Callable
-from typing import get_args
+from collections.abc import Callable, Sequence
+from typing import Annotated, Literal, cast, get_args
 
 import pandas as pd
 import plotly.graph_objects as go
+from pydantic import BaseModel, Field, ValidationError
 
 from geobrain.brainglobe_atlas import BrainGlobeAtlas
-from geobrain.types import AreaUnit
+from geobrain.render.slice_render import decode_geometry, encode_geometry, slice_figures
+from geobrain.types import (
+	AreaUnit,
+	EncodedGeometry,
+	Geometry,
+	ScoreName,
+	ScoreRecord,
+	SliceMeta,
+)
 
-# --- Atlases, scores, GeoJSON and figures -----------------------------------
+# --- Atlases, scores, geometry and figures ----------------------------------
 
 
 def load_atlas(
@@ -32,18 +41,16 @@ def load_atlas(
 	on first use and read from there afterwards.
 
 	Args:
-	    atlas_name : str, default="allen_mouse_25um"
-	        Any BrainGlobe atlas name (see `brainglobe list`), e.g. the
+	    atlas_name: Any BrainGlobe atlas name (see `brainglobe list`), e.g. the
 	        Allen mouse atlases allen_mouse_{10,25,50,100}um.
 
 	Returns:
-	    BrainGlobeAtlas
-	        Atlas exposing annotation, structure_df, voxel_size_um and
-	        species for build_geojson().
+	    Atlas exposing annotation, structure_df, voxel_size_um and
+	    species for build_geometry().
 
 	Examples:
 	    >>> atlas = load_atlas("allen_mouse_25um")
-	    >>> geojson = build_geojson(
+	    >>> geometry, slices = build_geometry(
 	    ...     volume=atlas.annotation,
 	    ...     structure_df=atlas.structure_df,
 	    ...     voxel_size_um=atlas.voxel_size_um,
@@ -62,33 +69,119 @@ def load_score(
 	Load a region-level score table.
 
 	Args:
-	    score_csv : str
-	        Path to a score table file.
+	    score_csv: Path to a score table file.
 
 	Returns:
-	    pd.DataFrame
-	        Score dataframe containing all saved score columns.
+	    Score dataframe containing all saved score columns.
 	"""
 	score_df = pd.read_csv(score_csv)
 	return score_df
 
 
-def load_geojson(
-	geojson_path: str,
-) -> dict:
-	"""
-	Load a slice GeoJSON file.
+# Saved geometry file: the compact wire format (encode_geometry) plus the slice
+# list. Validated on load, since files come from users; anything missing or of
+# the wrong type is rejected with the exact field path.
+class _Dims(BaseModel):
+	w: int = Field(gt=0)
+	h: int = Field(gt=0)
 
-	Args:
-	    geojson_path : str
-	        Path to a slice GeoJSON file.
+
+class _EncodedGeometry(BaseModel):
+	v: Literal[1]
+	scale: int = Field(gt=0)
+	dims: _Dims
+	orientation: Literal["coronal", "sagittal", "horizontal"]
+	names: dict[str, str]
+	by_slice: dict[
+		str, list[tuple[int, Annotated[str, Field(pattern=r"^(M-?\d+ -?\d+(l-?\d+ -?\d+)*z)*$")]]]
+	]
+
+
+class _SliceMeta(BaseModel):
+	slice_index: int
+	coordinate_mm: float | None = None
+
+
+class _GeometryFile(BaseModel):
+	geometry: _EncodedGeometry
+	slices: list[_SliceMeta]
+
+
+def format_validation_error(exc: ValidationError) -> str:
+	"""One line naming the first bad field (``"a.b: message"``), not pydantic's wall of text."""
+	err = exc.errors()[0]
+	return f"{'.'.join(map(str, err['loc'])) or 'file'}: {err['msg']}"
+
+
+def geometry_from_json(data: str | bytes) -> tuple[Geometry, list[SliceMeta]]:
+	"""Parse and validate a saved geometry file's contents into
+	``(geometry, slices)``. Raises pydantic.ValidationError on a bad file."""
+	parsed = _GeometryFile.model_validate_json(data)
+	# _EncodedGeometry mirrors EncodedGeometry field for field, so its dump is one.
+	geometry = decode_geometry(cast(EncodedGeometry, parsed.geometry.model_dump()))
+	slices = [
+		SliceMeta(slice_index=s.slice_index, coordinate_mm=s.coordinate_mm) for s in parsed.slices
+	]
+	return geometry, slices
+
+
+def geometry_to_json(geometry: Geometry, slices: list[SliceMeta]) -> str:
+	"""Serialize ``(geometry, slices)`` to the saved geometry file format."""
+	return json.dumps({"geometry": encode_geometry(geometry), "slices": slices})
+
+
+def save_geometry(geometry: Geometry, slices: list[SliceMeta], out_path: str) -> str:
+	"""
+	Save geometry built by build_geometry() to a JSON file.
+
+	The dashboard's Save geometry button writes the same format, so either can
+	be reopened with load_geometry() or the dashboard's loader.
 
 	Returns:
-	    dict
-	        GeoJSON FeatureCollection.
+	    Absolute path to the saved file.
+
+	Examples:
+	    >>> geometry, slices = build_geometry(...)
+	    >>> save_geometry(geometry, slices, "brain_slices.json")
 	"""
-	with open(geojson_path, "r", encoding="utf-8") as f:
-		return json.load(f)
+	os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+	with open(out_path, "w", encoding="utf-8") as f:
+		f.write(geometry_to_json(geometry, slices))
+	return os.path.abspath(out_path)
+
+
+def load_geometry(path: str) -> tuple[Geometry, list[SliceMeta]]:
+	"""
+	Load a geometry file written by save_geometry() or the dashboard.
+
+	Returns:
+	    ``(geometry, slices)``, as build_geometry() returns them
+	    (coordinates rounded to 0.1 px).
+	"""
+	with open(path, "rb") as f:
+		return geometry_from_json(f.read())
+
+
+def figure_to_bytes(
+	fig: go.Figure,
+	extension: str = "svg",
+	include_plotlyjs: bool | str = True,
+) -> bytes:
+	"""
+	Render a plotly figure to the bytes of a file.
+
+	Args:
+	    fig: Plotly figure to render.
+	    extension: Output file format: html, or an image format (needs kaleido).
+	    include_plotlyjs: How html embeds plotly.js (see Figure.to_html), e.g.
+	        "cdn" to link it instead of inlining ~5 MB. Ignored for images.
+
+	Returns:
+	    File content.
+	"""
+	if extension == "html":
+		return fig.to_html(include_plotlyjs=include_plotlyjs).encode()
+	return fig.to_image(format=extension)
 
 
 def save_figure(
@@ -104,18 +197,13 @@ def save_figure(
 	and Plotly's image export backend (kaleido).
 
 	Args:
-	    fig : go.Figure
-	        Plotly figure to save.
-	    out_dir : str
-	        Output directory.
-	    filename : str, default="figure"
-	        Figure filename without extension.
-	    extension : {"svg", "pdf", "png", "jpg", "html"}, default="svg"
-	        Output file format.
+	    fig: Plotly figure to save.
+	    out_dir: Output directory.
+	    filename: Figure filename without extension.
+	    extension: Output file format.
 
 	Returns:
-	    str
-	        Absolute path to saved file.
+	    Absolute path to saved file.
 	"""
 	os.makedirs(out_dir, exist_ok=True)
 
@@ -124,11 +212,63 @@ def save_figure(
 		f"{filename}.{extension}",
 	)
 
-	if extension == "html":
-		fig.write_html(out_path)
-	else:
-		fig.write_image(out_path)
+	with open(out_path, "wb") as f:
+		f.write(figure_to_bytes(fig, extension))
 	return os.path.abspath(out_path)
+
+
+def save_slices(
+	out_dir: str,
+	geometry: Geometry,
+	slices: Sequence[SliceMeta],
+	score_records: list[ScoreRecord] | dict[str, list[ScoreRecord]],
+	score: ScoreName,
+	colorscale: str,
+	zmin: float | None,
+	zmax: float | None,
+	*,
+	extension: str = "svg",
+	basename: str = "brain_slice",
+	selected_rids: set[int] | None = None,
+	flat_color: str | None = None,
+) -> list[str]:
+	"""
+	Render every slice and save one figure file per slice.
+
+	Files are named after the slice coordinate, e.g. brain_slice_AP_+1.50mm.svg.
+	See slice_figure for how the arguments shape each figure.
+
+	Args:
+	    out_dir: Output directory.
+	    geometry: Geometry the slices belong to.
+	    slices: Slices to export.
+	    score_records: One group's score records, or {group: records} to draw
+	        groups side by side. Empty for plain atlas maps.
+	    score: Score to color by.
+	    colorscale: Plotly colorscale name.
+	    zmin: Lower color limit, or None to take it from the data.
+	    zmax: Upper color limit, or None to take it from the data.
+	    extension: Output file format.
+	    basename: Filename prefix.
+	    selected_rids: Region ids to highlight; the rest are greyed.
+	    flat_color: Single color for the selected regions instead of the colorscale.
+
+	Returns:
+	    Absolute paths of the saved files.
+	"""
+	figures = slice_figures(
+		geometry,
+		slices,
+		score_records,
+		score,
+		colorscale,
+		zmin,
+		zmax,
+		basename=basename,
+		selected_rids=selected_rids,
+		flat_color=flat_color,
+	)
+	return [save_figure(fig, out_dir, name, extension) for name, fig in figures]
 
 
 SCORE_INPUT = (
@@ -172,25 +312,20 @@ def from_table(
 	Columns that are not part of the quantification table are dropped.
 
 	Args:
-	    df : pd.DataFrame
-	        Table read by a loader.
-	    area_unit : {"mm2", "mm3", "px2"}
-	        Unit of the region area: mm2 for 2D sections, mm3 for 3D volumes,
+	    df: Table read by a loader.
+	    area_unit: Unit of the region area: mm2 for 2D sections, mm3 for 3D volumes,
 	        px2 when no pixel size is known.
-	    column_map : dict[str, str] | None, default=None
-	        Maps quantification table columns to the names used in df, e.g.
+	    column_map: Maps quantification table columns to the names used in df, e.g.
 	        ``{"objects": "Object count"}``. Columns that already have the
 	        right name don't need an entry. The optional 'hemisphere' column
 	        can be mapped too.
 
 	Returns:
-	    pd.DataFrame
-	        Columns: animal, Region ID, Region name, [hemisphere], objects,
-	        region_area, area_unit.
+	    Columns: animal, Region ID, Region name, [hemisphere], objects,
+	    region_area, area_unit.
 
 	Raises:
-	    ValueError
-	        If area_unit is unknown, a column is missing or contains invalid
+	    ValueError: If area_unit is unknown, a column is missing or contains invalid
 	        values.
 
 	Example:
@@ -237,8 +372,8 @@ def validate_quantification(df: pd.DataFrame) -> None:
 	    - Animals measured in different units (mm2 and px2): densities mix
 	      units and the map shows meaningless values.
 	    - A negative count (e.g. a -1 placeholder): totals and z-scores shift.
-	    - A Region ID that is not an int: the join with the GeoJSON
-	      fails and the region appears empty on the map.
+	    - A Region ID that is not an int: the join with the slice
+	      geometry fails and the region appears empty on the map.
 	    - A hemisphere label other than "left" or "right" (e.g. "L"): the
 	      region is split into an unknown group.
 	    - A missing column: a KeyError deep inside Scorer, far from the cause.
@@ -248,12 +383,10 @@ def validate_quantification(df: pd.DataFrame) -> None:
 	the loader didn't use from_table().
 
 	Args:
-	    df : pd.DataFrame
-	        Table to check.
+	    df: Table to check.
 
 	Raises:
-	    ValueError
-	        If a required column is missing; Region ID is not int;
+	    ValueError: If a required column is missing; Region ID is not int;
 	        objects or region_area is not int or float; animal, Region ID, Region
 	        name or objects has missing values; objects or region_area is
 	        negative; area_unit is not one single known unit; hemisphere is
@@ -390,7 +523,9 @@ def _to_int(values: pd.Series, column: str) -> pd.Series:
 _LOADERS: dict[str, Callable[..., pd.DataFrame]] = {}
 
 
-def register_loader(name: str):
+def register_loader(
+	name: str,
+) -> Callable[[Callable[..., pd.DataFrame]], Callable[..., pd.DataFrame]]:
 	"""
 	Register a loader under a source software name.
 
@@ -398,13 +533,11 @@ def register_loader(name: str):
 	keyword arguments, and returns a table built with from_table().
 
 	Args:
-	    name : str
-	        Name used in load_quantification(source_software=...), e.g.
+	    name: Name used in load_quantification(source_software=...), e.g.
 	        "QUINT".
 
 	Raises:
-	    ValueError
-	        If a loader is already registered under name.
+	    ValueError: If a loader is already registered under name.
 	"""
 
 	def decorator(loader: Callable[..., pd.DataFrame]) -> Callable[..., pd.DataFrame]:
@@ -421,25 +554,21 @@ def get_supported_source_software() -> list[str]:
 	return sorted(_LOADERS)
 
 
-def load_quantification(path: str, source_software: str, **kwargs) -> pd.DataFrame:
+def load_quantification(path: str, source_software: str, **kwargs: object) -> pd.DataFrame:
 	"""
 	Load quantification data with the loader registered for source_software.
 
 	Args:
-	    path : str
-	        File or folder to load, as expected by that loader.
-	    source_software : str
-	        Name of a registered loader; see get_supported_source_software().
+	    path: File or folder to load, as expected by that loader.
+	    source_software: Name of a registered loader; see get_supported_source_software().
 	    **kwargs
 	        Passed on to the loader.
 
 	Returns:
-	    pd.DataFrame
-	        The quantification table (see from_table()).
+	    The quantification table (see from_table()).
 
 	Raises:
-	    ValueError
-	        If no loader is registered for source_software, or the loader's
+	    ValueError: If no loader is registered for source_software, or the loader's
 	        output fails validate_quantification().
 	"""
 	if source_software not in _LOADERS:

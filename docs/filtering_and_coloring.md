@@ -165,7 +165,7 @@ Key gating variables inside `render`:
   selected regions to the flat color and drops the colorbar.
 
 The static (server-side) export path in
-[`figure.py`](../geobrain/app/figure.py) takes the same gating as keyword
+[`slice_render.py`](../geobrain/render/slice_render.py) takes the same gating as keyword
 arguments (`selected_rids`, `flat_color`), so exports match the live view. Both
 export buttons read `selected-rids-store` / `static-color` / `static-color-toggle`
 directly (`_selected_flat` in [`callbacks.py`](../geobrain/app/callbacks.py)),
