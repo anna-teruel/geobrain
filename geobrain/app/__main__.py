@@ -3,7 +3,6 @@ import os
 import webbrowser
 from threading import Timer
 
-
 HOST = "127.0.0.1"
 
 

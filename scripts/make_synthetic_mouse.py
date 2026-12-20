@@ -1,6 +1,11 @@
-"""Generate synthetic QUINT exports + metadata + a scores CSV for trying out the app.
+"""Dev script: generate a synthetic dataset that mimics QUINT-style data.
 
-Usage: python examples/make_synthetic_mouse.py [out_dir]
+Writes one QUINT-style ``<id>-1_RefAtlasRegions.csv`` export per animal, a
+``metadata.csv`` (animal -> group) and a ``scores.csv`` (output of ``score_table``).
+The result is the dataset committed in ``examples/synthetic_mouse``, used to try out the app
+and as sample data in tests and documentation. Not part of the package.
+
+Usage: python scripts/make_synthetic_mouse.py [out_dir]
 Writes to out_dir (default: examples/synthetic_mouse):
   <id>-1_RefAtlasRegions.csv   QUINT-style, ';' separated (load via the app's folder/QUINT input)
   metadata.csv                 columns: animal, group; ";"-separated  (control / treated)

@@ -5,7 +5,7 @@ Region-level score tables from QUINT *_RefAtlasRegions.csv exports.
 import glob
 import os
 from collections.abc import Callable
-from typing import ClassVar
+from typing import Any, ClassVar
 
 import pandas as pd
 from pandas.api.typing import DataFrameGroupBy
@@ -125,17 +125,12 @@ class Scorer:
 	AVAILABLE_SCORES maps the public score names to those methods.
 
 	Args:
-	    region_by_subject : pd.DataFrame
-	        Per-animal, per-region table with 'animal', 'objects' and
+	    region_by_subject: Per-animal, per-region table with 'animal', 'objects' and
 	        'region_area' columns.
-	    col_id : str, default="Region ID"
-	        Column containing Allen structure IDs.
-	    col_name : str, default="Region name"
-	        Column containing region names.
-	    rel_abundance_method : {"within", "reference"}, default="within"
-	        Normalization method used for relative abundance.
-	    reference_stats : dict[str, float] | None, default=None
-	        Output of Scorer.compute_reference_stats(), required when
+	    col_id: Column containing Allen structure IDs.
+	    col_name: Column containing region names.
+	    rel_abundance_method: Normalization method used for relative abundance.
+	    reference_stats: Output of Scorer.compute_reference_stats(), required when
 	        ``rel_abundance_method="reference"``.
 
 	Example:
@@ -388,15 +383,13 @@ class Scorer:
 		Compute the selected scores and merge them into one table.
 
 		Args:
-		    scores : list[{"rel_abundance", "frequency", "density"}] | None
-		        Scores to compute, in order. If None, all available scores
+		    scores: Scores to compute, in order. If None, all available scores
 		        are computed.
 
 		Returns:
-		    pd.DataFrame
-		        One row per region and the columns of every requested score.
-		        Columns shared between scores are taken from the first score
-		        that produces them.
+		    One row per region and the columns of every requested score.
+		    Columns shared between scores are taken from the first score
+		    that produces them.
 		"""
 		scores = self.validate_scores(scores)
 
@@ -472,32 +465,19 @@ def score_table(
 	disk.
 
 	Args:
-	    data_dir : str
-	        Folder containing QUINT *_RefAtlasRegions.csv exports.
-	    scores : list[{"rel_abundance", "frequency", "density"}] | None, default=None
-	        Scores to compute. If None, all available scores are computed.
-	    sep : str, default=";"
-	        CSV separator used by QUINT exports.
-	    col_id : str, default="Region ID"
-	        Column containing Allen structure IDs.
-	    col_name : str, default="Region name"
-	        Column containing region names.
-	    col_count : str, default="Object count"
-	        Column containing object counts.
-	    col_area : str, default="Region area"
-	        Column containing region area.
-	    metadata_path : str | None, default=None
-	        Optional metadata CSV.
-	    metadata_sep : str | None, default=None
-	        Metadata file separator.
-	    animal_col : str, default="animal"
-	        Animal identifier column used for metadata merging.
-	    group_col : str | list[str] | None, default=None
-	        Metadata column(s) used to define groups.
-	    group_name_sep : str, default="_"
-	        Separator used when combining multiple grouping columns.
-	    rel_abundance_method : {"within", "reference"}, default="within"
-	        Normalization method used when computing relative abundance.
+	    data_dir: Folder containing QUINT *_RefAtlasRegions.csv exports.
+	    scores: Scores to compute. If None, all available scores are computed.
+	    sep: CSV separator used by QUINT exports.
+	    col_id: Column containing Allen structure IDs.
+	    col_name: Column containing region names.
+	    col_count: Column containing object counts.
+	    col_area: Column containing region area.
+	    metadata_path: Optional metadata CSV.
+	    metadata_sep: Metadata file separator.
+	    animal_col: Animal identifier column used for metadata merging.
+	    group_col: Metadata column(s) used to define groups.
+	    group_name_sep: Separator used when combining multiple grouping columns.
+	    rel_abundance_method: Normalization method used when computing relative abundance.
 	        - ``within``: normalizes each group separately. This is useful
 	        to identify enriched regions within a group/cohort, but values
 	        are not directly comparable across cohorts/groups.
@@ -505,32 +485,25 @@ def score_table(
 	        statistics computed from a reference population (shared reference
 	        mean and standard deviation). This makes values more comparable
 	        across groups, provided the same reference is used.
-	    reference_mode : {"pooled", "group"}, default="pooled"
-	        How reference statistics are computed when using
+	    reference_mode: How reference statistics are computed when using
 	        ``rel_abundance_method="reference"``.
 	        - ``pooled``: computes reference statistics from all available
 	        - ``group``: computes reference statistics only from the group
 	        specified by ``reference_group``.
-	    reference_group : str | list[str] | None, default=None
-	        Group used as the reference population when ``reference_mode = "group"``.
+	    reference_group: Group used as the reference population when ``reference_mode = "group"``.
 	        If multiple grouping columns are used, provide the group values as a
 	        list in the same order as ``group_col``.
 
 	Returns:
-	    pd.DataFrame
-	        Region-level score table. If grouping is used, results for all
-	        groups are concatenated into a single table with group identity
-	        stored in the ``group_label`` column.
+	    Region-level score table. If grouping is used, results for all
+	    groups are concatenated into a single table with group identity
+	    stored in the ``group_label`` column.
 
 	Raises:
-	    ValueError
-	        If one or more score names are invalid.
-	    ValueError
-	        If reference settings are inconsistent.
-	    ValueError
-	        If no rows are found for the specified reference group.
-	    KeyError
-	        If required metadata or grouping columns are missing.
+	    ValueError: If one or more score names are invalid.
+	    ValueError: If reference settings are inconsistent.
+	    ValueError: If no rows are found for the specified reference group.
+	    KeyError: If required metadata or grouping columns are missing.
 	"""
 	df = load_refatlas_regions(
 		data_dir=data_dir,
@@ -593,22 +566,23 @@ def score_table(
 	return pd.concat(group_score_tables, ignore_index=True)
 
 
-def save_scores(data_dir: str, out_path: str, **score_table_kwargs) -> pd.DataFrame:
+def save_scores(
+	data_dir: str,
+	out_path: str,
+	**score_table_kwargs: Any,  # noqa: ANN401 - forwarded verbatim to score_table()
+) -> pd.DataFrame:
 	"""
 	Compute region-level score tables with score_table() and save them as CSV.
 
 	Args:
-	    data_dir : str
-	        Folder containing QUINT *_RefAtlasRegions.csv exports.
-	    out_path : str
-	        Destination CSV path. Parent folders are created if needed.
+	    data_dir: Folder containing QUINT *_RefAtlasRegions.csv exports.
+	    out_path: Destination CSV path. Parent folders are created if needed.
 	    **score_table_kwargs
 	        Any other keyword argument of score_table() (scores, sep,
 	        metadata_path, group_col, rel_abundance_method, ...).
 
 	Returns:
-	    pd.DataFrame
-	        The table that was saved, as returned by score_table().
+	    The table that was saved, as returned by score_table().
 	"""
 	results = score_table(data_dir=data_dir, **score_table_kwargs)
 
