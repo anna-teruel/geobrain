@@ -1,7 +1,9 @@
+from collections.abc import Callable, Iterable
 from functools import lru_cache
 from typing import Annotated, Any, Literal
 
 import numpy as np
+import pandas as pd
 import plotly.graph_objects as go
 from plotly.colors import sample_colorscale
 from plotly.exceptions import PlotlyError
@@ -11,6 +13,7 @@ from geobrain.build_geoJSON import slice_regions
 from geobrain.choropleth_render import value_to_color
 from geobrain.colormaps import resolve_name
 from geobrain.coord_system import pixel_scale, slice_index_to_coordinate_mm
+from geobrain.types import Orientation, PolygonMode
 
 SCORE_VALUE_COLUMN = {
 	"rel_abundance": "relative_abundance_z",
@@ -25,7 +28,7 @@ SCORE_DEFAULT_RANGE = {
 }
 
 
-def _screen_xy(orientation: str, x: float, y: float) -> tuple[float, float]:
+def _screen_xy(orientation: Orientation, x: float, y: float) -> tuple[float, float]:
 	"""Map mask coordinates (x=col, y=row) to screen axes for one orientation.
 
 	Goal: vertical axis = dorsoventral (dorsal up, achieved with a reversed
@@ -41,7 +44,7 @@ def _screen_xy(orientation: str, x: float, y: float) -> tuple[float, float]:
 	return x, y
 
 
-def _screen_dims(orientation: str, n_rows: int, n_cols: int) -> dict[str, int]:
+def _screen_dims(orientation: Orientation, n_rows: int, n_cols: int) -> dict[str, int]:
 	if orientation == "sagittal":
 		return {"w": int(n_rows), "h": int(n_cols)}
 	return {"w": int(n_cols), "h": int(n_rows)}
@@ -49,15 +52,15 @@ def _screen_dims(orientation: str, n_rows: int, n_cols: int) -> dict[str, int]:
 
 def build_slice_geometry(
 	volume: np.ndarray,
-	structure_df,
-	orientation: str,
+	structure_df: pd.DataFrame,
+	orientation: Orientation,
 	resolution_um: float,
 	slice_indices: list[int],
 	min_area_px: float = 5.0,
 	simplify_px: float = 0.8,
 	smooth_sigma: float = 1.0,
-	polygon_mode: str = "contour",
-	progress=None,
+	polygon_mode: PolygonMode = "contour",
+	progress: Callable[[int, int, int], None] | None = None,
 	species: str = "mouse",
 	voxel_size_um: tuple[float, float, float] | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
@@ -244,7 +247,17 @@ def resolve_colorscale(name: str | None, n: int = 21) -> list[list[Any]]:
 _cached_color = lru_cache(maxsize=4096)(value_to_color)
 
 
-def _region_traces(regions, id2value, zmin, zmax, cmap, selected, flat_color, xaxis, yaxis):
+def _region_traces(
+	regions: list[dict[str, Any]],
+	id2value: dict[int, float],
+	zmin: float | None,
+	zmax: float | None,
+	cmap: str,
+	selected: set[int] | None,
+	flat_color: str | None,
+	xaxis: str,
+	yaxis: str,
+) -> tuple[list[dict[str, Any]], bool]:
 	"""One panel's filled-polygon traces, gated like the live view (render.js).
 
 	Consecutive rings with the same fill share one trace (a ``None``/NaN gap separates the
@@ -298,7 +311,9 @@ def _region_traces(regions, id2value, zmin, zmax, cmap, selected, flat_color, xa
 	return traces, static_mode
 
 
-def _colorbar_trace(zmin, zmax, colorscale, title):
+def _colorbar_trace(
+	zmin: float, zmax: float, colorscale: str | list[str] | None, title: str
+) -> go.Scatter:
 	return go.Scatter(
 		x=[None, None],
 		y=[None, None],
@@ -318,8 +333,8 @@ def _colorbar_trace(zmin, zmax, colorscale, title):
 
 
 def _auto_range(
-	values, zmin: float | None, zmax: float | None
-) -> tuple[float | None, float | None]:
+	values: Iterable[float | None], zmin: float | None, zmax: float | None
+) -> tuple[float, float]:
 	"""Fill missing color limits from the data, mirroring ``autoRange`` in render.js.
 
 	The live view auto-ranges any limit left unset (e.g. density, whose default
@@ -551,7 +566,10 @@ def build_publication_figure(
 		dom = fig.layout[f"yaxis{i * n_cols + 1 if i else ''}"].domain
 		if group:
 			# Group size: per-region n_animals peaks at it; frequency-only tables carry total_animals.
-			n = max((r.get("n_animals") or r.get("total_animals") or 0 for r in scores[group]), default=0)
+			n = max(
+				(r.get("n_animals") or r.get("total_animals") or 0 for r in scores[group]),
+				default=0,
+			)
 			label = f"<b>{group}</b>" + (
 				f"<br><span style='font-size:12px;color:#666'>n = {int(n)}</span>" if n else ""
 			)

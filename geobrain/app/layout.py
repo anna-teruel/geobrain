@@ -1,10 +1,32 @@
+from typing import Any, TypedDict
+
 import dash_mantine_components as dmc
+import pandas as pd
 import plotly.express as px
 from dash import dcc, html
+from dash.development.base_component import Component
 
 from geobrain.app.figure import SCORE_VALUE_COLUMN
 from geobrain.brainglobe_atlas import list_available_atlases
 from geobrain.colormaps import CUSTOM_COLORSCALES
+from geobrain.types import PolygonMode, ReferenceMode, RelAbundanceMethod
+
+
+class OutlinePreset(TypedDict):
+	"""``mask_to_polygon`` options for one slice-outline preset."""
+
+	polygon_mode: PolygonMode
+	min_area_px: float
+	simplify_px: float
+	smooth_sigma: float
+
+
+class RelReference(TypedDict):
+	"""``score_table`` options for one relative-abundance reference."""
+
+	rel_abundance_method: RelAbundanceMethod
+	reference_mode: ReferenceMode
+
 
 DEFAULT_SPECIES = "mouse"
 DEFAULT_ATLAS = "allen_mouse"
@@ -18,7 +40,7 @@ ORIENTATIONS = [
 ]
 # Slice-outline presets -> mask_to_polygon kwargs. Fast/Smooth are the old
 # raster/contour defaults; shortcut: Detailed values are untuned, check on a real atlas.
-OUTLINE_PRESETS = {
+OUTLINE_PRESETS: dict[str, OutlinePreset] = {
 	"fast": {"polygon_mode": "raster", "min_area_px": 5.0, "simplify_px": 0.8, "smooth_sigma": 1.0},
 	"smooth": {
 		"polygon_mode": "contour",
@@ -45,7 +67,7 @@ COLORSCALES = [{"label": name, "value": name} for name in CUSTOM_COLORSCALES] + 
 	if not name.startswith("_") and isinstance(getattr(px.colors.sequential, name), list)
 ]
 # Rel. abundance reference -> score_table kwargs; the group itself comes from ref-group.
-REL_REFERENCES = {
+REL_REFERENCES: dict[str, RelReference] = {
 	"within": {"rel_abundance_method": "within", "reference_mode": "pooled"},
 	"pooled": {"rel_abundance_method": "reference", "reference_mode": "pooled"},
 	"group": {"rel_abundance_method": "reference", "reference_mode": "group"},
@@ -117,7 +139,10 @@ THEME = {
 }
 
 
-def pick_option(options, preferred):
+type SelectOption = dict[str, str]
+
+
+def pick_option(options: list[SelectOption], preferred: str) -> str | None:
 	"""``preferred`` if it is one of the select ``options``, else the first one."""
 	values = [o["value"] for o in options]
 	if preferred in values:
@@ -125,18 +150,18 @@ def pick_option(options, preferred):
 	return values[0] if values else None
 
 
-def species_options(catalog):
+def species_options(catalog: pd.DataFrame) -> list[SelectOption]:
 	"""Select options for each species in the BrainGlobe atlas catalog."""
 	return [{"label": sp.capitalize(), "value": sp} for sp in sorted(catalog["species"].unique())]
 
 
-def atlas_options(catalog, species):
+def atlas_options(catalog: pd.DataFrame, species: str | None) -> list[SelectOption]:
 	"""Select options for the atlases (name without resolution) of one species."""
 	atlases = catalog.loc[catalog["species"] == species, "atlas"].unique()
 	return [{"label": a, "value": a} for a in sorted(atlases)]
 
 
-def resolution_options(catalog, atlas):
+def resolution_options(catalog: pd.DataFrame, atlas: str | None) -> list[SelectOption]:
 	"""Select options for one atlas's resolutions; values are full atlas names."""
 	rows = catalog[catalog["atlas"] == atlas]
 	return [
@@ -148,12 +173,17 @@ def resolution_options(catalog, atlas):
 	]
 
 
-def _dot(step: int):
+def _dot(step: int) -> html.Span:
 	"""Numbered step marker; becomes a check once its step is done (styles.css)."""
 	return html.Span(str(step), className="gb-dot")
 
 
-def _browse_field(input_id, button_id, label, **input_kwargs):
+def _browse_field(
+	input_id: str,
+	button_id: str,
+	label: str,
+	**input_kwargs: Any,  # noqa: ANN401 - forwarded verbatim to dmc.TextInput
+) -> dmc.Flex:
 	"""Path text input with its native-dialog Browse button."""
 	return dmc.Flex(
 		[
@@ -167,7 +197,13 @@ def _browse_field(input_id, button_id, label, **input_kwargs):
 
 
 # setup modal: the four pipeline steps
-def _step(title, blurb, body, status, actions):
+def _step(
+	title: str,
+	blurb: str,
+	body: list[Component],
+	status: Component | list[Component],
+	actions: list[Component],
+) -> html.Div:
 	"""One setup step: its form on top, status/progress and actions pinned below."""
 	return html.Div(
 		[
@@ -192,7 +228,7 @@ def _step(title, blurb, body, status, actions):
 	)
 
 
-def _dropzone(upload_id, accept, title):
+def _dropzone(upload_id: str, accept: str, title: str) -> dcc.Upload:
 	return dcc.Upload(
 		id=upload_id,
 		accept=accept,
@@ -205,7 +241,7 @@ def _dropzone(upload_id, accept, title):
 	)
 
 
-def _step_atlas():
+def _step_atlas() -> html.Div:
 	catalog = list_available_atlases()
 	species_opts = species_options(catalog)
 	species = pick_option(species_opts, DEFAULT_SPECIES)
@@ -309,7 +345,7 @@ def _step_atlas():
 	)
 
 
-def _step_slices():
+def _step_slices() -> html.Div:
 	return _step(
 		"Slices",
 		"Cut the atlas into region outlines at regular positions.",
@@ -378,7 +414,7 @@ def _step_slices():
 	)
 
 
-def _step_scores():
+def _step_scores() -> html.Div:
 	return _step(
 		"Region scores",
 		"Point to the QUINT output and the animal metadata to compute a score per region.",
@@ -461,7 +497,7 @@ def _step_scores():
 	)
 
 
-def _step_export():
+def _step_export() -> html.Div:
 	return _step(
 		"Export figure",
 		"Save the current slice, every slice, or a publication grid of groups x slices.",
@@ -518,7 +554,7 @@ def _step_export():
 	)
 
 
-def _setup_modal():
+def _setup_modal() -> dmc.Modal:
 	return dmc.Modal(
 		dmc.Tabs(
 			[
@@ -579,7 +615,7 @@ def _setup_modal():
 	)
 
 
-def _popover(trigger, body, width):
+def _popover(trigger: Component, body: Component, width: int) -> html.Div:
 	"""Dropdown under a top-bar/toolbar button.
 
 	Plain markup, always in the DOM, opened and closed by a delegated click
@@ -594,7 +630,7 @@ def _popover(trigger, body, width):
 
 
 # top bar: brand, pipeline status, global actions
-def _header():
+def _header() -> html.Header:
 	return html.Header(
 		[
 			html.Div(
@@ -647,7 +683,7 @@ def _header():
 
 
 # stage: the slice figure with its view controls
-def _color_popover():
+def _color_popover() -> html.Div:
 	return _popover(
 		dmc.Button(
 			html.Span(id="legend-bar", className="gb-legend-bar"),
@@ -712,7 +748,7 @@ def _color_popover():
 	)
 
 
-def _stage():
+def _stage() -> html.Main:
 	return html.Main(
 		[
 			html.Div(
@@ -803,7 +839,7 @@ def _stage():
 	)
 
 
-def _regions_panel():
+def _regions_panel() -> html.Aside:
 	return html.Aside(
 		[
 			html.Div(
@@ -847,7 +883,7 @@ def _regions_panel():
 	)
 
 
-def _stores():
+def _stores() -> list[Component]:
 	return [
 		dcc.Store(id="session-store", storage_type="memory"),
 		dcc.Store(id="atlas-name-store", storage_type="memory"),
@@ -867,11 +903,11 @@ def _stores():
 	]
 
 
-def build_layout():
+def build_layout() -> dmc.MantineProvider:
 	return dmc.MantineProvider(
 		id="mantine-provider",
 		forceColorScheme="dark",
-		theme=THEME,
+		theme=THEME,  # ty: ignore[invalid-argument-type] - dmc's stub says list; it takes a dict
 		# Single full-viewport page: top bar, then the stage beside the regions
 		# panel. Everything else lives in the setup modal and the color popover.
 		children=html.Div(

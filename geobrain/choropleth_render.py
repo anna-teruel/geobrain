@@ -22,35 +22,26 @@ def render_brain_slice(
 	name_col: str = "Region name",
 	line_color: str = "rgba(255,255,255,0.9)",
 	line_width: float = 0.5,
-	**kwargs,
+	**kwargs: object,
 ) -> go.Figure:
 	"""
 	Render Allen atlas slices using px.choropleth_map.
 
 	Args:
-	    geojson_obj : dict
-	        GeoJSON FeatureCollection containing atlas polygons in pseudo
+	    geojson_obj: GeoJSON FeatureCollection containing atlas polygons in pseudo
 	        lon/lat coordinates. Each feature must contain
 	        ``properties["feature_id"]``.
-	    score_df : pd.DataFrame
-	        Region-level score table. Must contain ``col_id`` and
+	    score_df: Region-level score table. Must contain ``col_id`` and
 	        ``value_col``.
-	    value_col : str
-	        Name of the score column to visualize.
-	    zmin : float | None, default=None
-	        Minimum value used for color normalization. If None, Plotly
+	    value_col: Name of the score column to visualize.
+	    zmin: Minimum value used for color normalization. If None, Plotly
 	        infers the minimum from the data.
-	    zmax : float | None, default=None
-	        Maximum value used for color normalization. If None, Plotly
+	    zmax: Maximum value used for color normalization. If None, Plotly
 	        infers the maximum from the data.
-	    col_id : str, default="Region ID"
-	        Column/property containing Allen structure IDs.
-	    name_col : str, default="Region name"
-	        Column/property containing region names.
-	    line_color : str, default="rgba(255,255,255,0.9)"
-	        Boundary color used to outline regions.
-	    line_width : float, default=0.5
-	        Boundary line width in pixels.
+	    col_id: Column/property containing Allen structure IDs.
+	    name_col: Column/property containing region names.
+	    line_color: Boundary color used to outline regions.
+	    line_width: Boundary line width in pixels.
 	    **kwargs
 	        Additional keyword arguments passed directly to
 	        ``plotly.express.choropleth_map``. These can be used to customize
@@ -59,8 +50,7 @@ def render_brain_slice(
 	        ``opacity``, ``template`` and ``labels``.
 
 	Returns:
-	    go.Figure
-	        Plotly choropleth figure.
+	    Plotly choropleth figure.
 	"""
 	score_df = score_df.copy()
 	score_df[col_id] = pd.to_numeric(score_df[col_id], errors="coerce").astype("Int64")
@@ -160,18 +150,13 @@ def value_to_color(
 	Map a numeric value (score) to a Plotly colorscale color.
 
 	Args:
-	    value : float | None
-	        Score value for one region.
-	    vmin, vmax : float | None
-	        Color normalization limits.
-	    colorscale : str
-	        Plotly colorscale name.
-	    na_color : str
-	        Fallback color for missing values.
+	    value: Score value for one region.
+	    vmin, vmax: Color normalization limits.
+	    colorscale: Plotly colorscale name.
+	    na_color: Fallback color for missing values.
 
 	Returns:
-	    str
-	        CSS color string.
+	    CSS color string.
 	"""
 	if value is None or (isinstance(value, float) and math.isnan(value)):
 		return na_color

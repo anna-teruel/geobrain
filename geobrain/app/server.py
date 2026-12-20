@@ -1,9 +1,8 @@
 import os
 import sys
 
-import dash
 import diskcache
-from dash import Dash, DiskcacheManager
+from dash import Dash, DiskcacheManager, _dash_renderer
 
 from geobrain.app.layout import build_layout
 
@@ -32,7 +31,7 @@ def create_app() -> Dash:
 
 	# dash-mantine-components 3 requires React 19; Dash ships it but still
 	# defaults to 18 - https://www.dash-mantine-components.com/migration
-	dash._dash_renderer._set_react_version("19.2.4")
+	_dash_renderer._set_react_version("19.2.4")
 
 	app = Dash(
 		__name__,
@@ -40,7 +39,7 @@ def create_app() -> Dash:
 		background_callback_manager=background_manager,
 		title="geobrain",
 		suppress_callback_exceptions=True,
-		update_title=None,
+		update_title=None,  # ty: ignore[invalid-argument-type] - None disables it (Dash docs)
 	)
 
 	app.layout = build_layout()

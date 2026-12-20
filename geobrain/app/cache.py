@@ -22,12 +22,13 @@ def new_session() -> str:
 	return uuid.uuid4().hex
 
 
-def put(session_id: str, key: str, value: Any) -> None:
+def put(session_id: str, key: str, value: object) -> None:
 	"""Store ``value`` under ``key`` for the given session (visible to all processes)."""
 	_cache.set(_key(session_id, key), value)
 
 
-def get(session_id: str | None, key: str, default: Any = None) -> Any:
+# Any: one store holds values of different types (volume, DataFrame, geometry, ...).
+def get(session_id: str | None, key: str, default: object = None) -> Any:  # noqa: ANN401
 	"""Return a cached value, or ``default`` if the session/key is missing."""
 	if not session_id:
 		return default

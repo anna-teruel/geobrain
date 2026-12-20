@@ -18,10 +18,15 @@ Skip them (fast unit): pytest -m "not browser"
 import json
 import os
 import sys
+from collections.abc import Callable
+from pathlib import Path
+from typing import cast
 
 import pytest
+from dash.testing.composite import DashComposite
 from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
+from selenium.webdriver.remote.webelement import WebElement
 from selenium.webdriver.support.ui import WebDriverWait
 
 from geobrain.app.server import create_app
@@ -36,7 +41,7 @@ pytestmark = pytest.mark.browser
 # Fixtures: write the synthetic conftest data out to files the uploads accept.
 # --------------------------------------------------------------------------- #
 @pytest.fixture
-def geojson_file(tmp_path, sample_geojson):
+def geojson_file(tmp_path: Path, sample_geojson: dict) -> str:
 	"""sample_geojson (regions 315/672/997 on slice 1) written to a .geojson."""
 	path = tmp_path / "slices.geojson"
 	path.write_text(json.dumps(sample_geojson), encoding="utf-8")
@@ -44,7 +49,7 @@ def geojson_file(tmp_path, sample_geojson):
 
 
 @pytest.fixture
-def scores_file(tmp_path):
+def scores_file(tmp_path: Path) -> str:
 	"""Scores CSV with two groups so populate_groups also yields 'All (mean)'.
 
 	Columns match what render.js reads (relative_abundance_z / frequency /
@@ -65,14 +70,14 @@ def scores_file(tmp_path):
 # --------------------------------------------------------------------------- #
 # Helpers
 # --------------------------------------------------------------------------- #
-def _start(dash_duo):
+def _start(dash_duo: DashComposite) -> None:
 	"""Start the real app, with a desktop-sized window so the stage and the regions
 	panel sit side by side (the default 800x600 headless window stacks them)."""
 	dash_duo.driver.set_window_size(1500, 1000)
 	dash_duo.start_server(create_app())
 
 
-def _set_input(dash_duo, cid, value):
+def _set_input(dash_duo: DashComposite, cid: str, value: str) -> None:
 	"""Replace the text of a controlled (dmc) input - .clear() doesn't fire the
 	React onChange, so select-all then type over it. With the wrong select-all
 	key, the value is appended to the default instead of replacing it."""
@@ -81,7 +86,7 @@ def _set_input(dash_duo, cid, value):
 	el.send_keys(value)
 
 
-def _input(dash_duo, cid):
+def _input(dash_duo: DashComposite, cid: str) -> WebElement:
 	"""Return the actual <input> for a component id (dmc wraps some of them)."""
 	el = dash_duo.find_element(f"#{cid}")
 	if el.tag_name != "input":
@@ -89,17 +94,17 @@ def _input(dash_duo, cid):
 	return el
 
 
-def _upload(dash_duo, container_id, path):
+def _upload(dash_duo: DashComposite, container_id: str, path: str) -> None:
 	"""Send a file to a dcc.Upload's hidden <input type=file>."""
 	dash_duo.find_element(f"#{container_id} input[type=file]").send_keys(path)
 
 
-def _js_click(dash_duo, element):
+def _js_click(dash_duo: DashComposite, element: WebElement) -> None:
 	"""Click via JS - needed for the hidden checkbox inputs behind dmc switches."""
 	dash_duo.driver.execute_script("arguments[0].click()", element)
 
 
-def _open(dash_duo, trigger, control_id):
+def _open(dash_duo: DashComposite, trigger: str, control_id: str) -> None:
 	"""Click a trigger (CSS selector) and wait for a control in the modal step or
 	popover it opens. Both are always in the DOM; the modal's hidden steps only
 	catch up with callback updates once shown, so open one before reading state."""
@@ -111,12 +116,12 @@ def _open(dash_duo, trigger, control_id):
 SCORES_TAB = ".gb-setup .gb-step-scores"
 
 
-def _ticked(row):
+def _ticked(row: WebElement) -> bool:
 	"""Whether a regions-list row (a role=checkbox div) is ticked."""
 	return row.get_attribute("aria-checked") == "true"
 
 
-def _trace_count(dash_duo):
+def _trace_count(dash_duo: DashComposite) -> int:
 	"""Number of traces currently on the brain-graph plotly figure (0 if none)."""
 	return dash_duo.driver.execute_script(
 		"var h=document.getElementById('brain-graph');"
@@ -125,17 +130,17 @@ def _trace_count(dash_duo):
 	)
 
 
-def _color_scheme(dash_duo):
+def _color_scheme(dash_duo: DashComposite) -> str | None:
 	return dash_duo.driver.execute_script(
 		"return document.documentElement.getAttribute('data-mantine-color-scheme')"
 	)
 
 
-def _wait(dash_duo, predicate, timeout=20):
+def _wait(dash_duo: DashComposite, predicate: Callable[[], object], timeout: float = 20) -> None:
 	WebDriverWait(dash_duo.driver, timeout).until(lambda d: predicate())
 
 
-def _load_geojson_and_scores(dash_duo, geojson_file, scores_file):
+def _load_geojson_and_scores(dash_duo: DashComposite, geojson_file: str, scores_file: str) -> None:
 	"""Common setup: load both files and wait for the brain + table to render."""
 	_upload(dash_duo, "upload-geojson", geojson_file)
 	dash_duo.wait_for_contains_text("#slice-label", "Slice index 1", timeout=20)
@@ -146,7 +151,7 @@ def _load_geojson_and_scores(dash_duo, geojson_file, scores_file):
 # --------------------------------------------------------------------------- #
 # Tests
 # --------------------------------------------------------------------------- #
-def test_app_boots_clean(dash_duo):
+def test_app_boots_clean(dash_duo: DashComposite) -> None:
 	"""App mounts, shows the empty state, and logs no severe errors."""
 	_start(dash_duo)
 	dash_duo.wait_for_element("#brain-graph", timeout=20)
@@ -166,7 +171,7 @@ def test_app_boots_clean(dash_duo):
 	assert not errors, errors
 
 
-def test_load_geojson_renders_brain(dash_duo, geojson_file):
+def test_load_geojson_renders_brain(dash_duo: DashComposite, geojson_file: str) -> None:
 	"""Upload GeoJSON -> load_cached_geojson seeds stores -> clientside render
 	draws the slice, slice-label updates, and the GeoJSON Save button enables."""
 	_start(dash_duo)
@@ -182,7 +187,9 @@ def test_load_geojson_renders_brain(dash_duo, geojson_file):
 	_wait(dash_duo, lambda: dash_duo.find_element("#save-geo-btn").is_enabled())
 
 
-def test_load_scores_populates_groups_and_table(dash_duo, geojson_file, scores_file):
+def test_load_scores_populates_groups_and_table(
+	dash_duo: DashComposite, geojson_file: str, scores_file: str
+) -> None:
 	"""Upload scores -> load_cached_scores + populate_groups fill the group select
 	(defaulting to 'All (mean)'), the clientside table lists slice regions, and the
 	scores Save button enables."""
@@ -197,7 +204,7 @@ def test_load_scores_populates_groups_and_table(dash_duo, geojson_file, scores_f
 	_wait(dash_duo, lambda: dash_duo.find_element("#save-scores-btn").is_enabled())
 
 
-def test_score_select_updates_limits(dash_duo):
+def test_score_select_updates_limits(dash_duo: DashComposite) -> None:
 	"""Switching the score segmented control fires default_limits, which writes the
 	score's default zmin/zmax into the inputs."""
 	_start(dash_duo)
@@ -208,11 +215,14 @@ def test_score_select_updates_limits(dash_duo):
 	).click()
 
 	_open(dash_duo, "#color-open-btn", "zmin-input")
-	_wait(dash_duo, lambda: float(_input(dash_duo, "zmin-input").get_attribute("value")) == 0.0)
-	assert float(_input(dash_duo, "zmax-input").get_attribute("value")) == 1.0
+	_wait(
+		dash_duo,
+		lambda: float(cast(str, _input(dash_duo, "zmin-input").get_attribute("value"))) == 0.0,
+	)
+	assert float(cast(str, _input(dash_duo, "zmax-input").get_attribute("value"))) == 1.0
 
 
-def test_static_color_toggle_disables_picker(dash_duo):
+def test_static_color_toggle_disables_picker(dash_duo: DashComposite) -> None:
 	"""toggle_static_color_enabled disables the flat-color picker when the flat
 	toggle is switched off."""
 	_start(dash_duo)
@@ -225,7 +235,7 @@ def test_static_color_toggle_disables_picker(dash_duo):
 	_wait(dash_duo, lambda: not _input(dash_duo, "static-color").is_enabled())
 
 
-def test_theme_toggle_switches_scheme(dash_duo):
+def test_theme_toggle_switches_scheme(dash_duo: DashComposite) -> None:
 	"""set_color_scheme flips the whole app between dark and light."""
 	_start(dash_duo)
 	dash_duo.wait_for_element("#color-scheme-toggle", timeout=20)
@@ -235,14 +245,16 @@ def test_theme_toggle_switches_scheme(dash_duo):
 	_wait(dash_duo, lambda: _color_scheme(dash_duo) == "light")
 
 
-def test_row_selection_and_deselect_all(dash_duo, geojson_file, scores_file):
+def test_row_selection_and_deselect_all(
+	dash_duo: DashComposite, geojson_file: str, scores_file: str
+) -> None:
 	"""Selecting a table row keeps the brain rendering (render.js gating) and the
 	Deselect-all button (deselect_all_rows) clears every selection."""
 	_start(dash_duo)
 	dash_duo.wait_for_element("#brain-graph", timeout=20)
 	_load_geojson_and_scores(dash_duo, geojson_file, scores_file)
 
-	def checkboxes():
+	def checkboxes() -> list[WebElement]:
 		return dash_duo.find_elements("#results-table [role=checkbox]")
 
 	_wait(dash_duo, lambda: len(checkboxes()) >= 1)
@@ -254,7 +266,7 @@ def test_row_selection_and_deselect_all(dash_duo, geojson_file, scores_file):
 	_wait(dash_duo, lambda: not any(_ticked(c) for c in checkboxes()))
 
 
-def test_clear_cache_resets(dash_duo, geojson_file, scores_file):
+def test_clear_cache_resets(dash_duo: DashComposite, geojson_file: str, scores_file: str) -> None:
 	"""clear_cache empties the stores, re-disables the Save buttons, and clears the
 	slice label."""
 	_start(dash_duo)
@@ -275,7 +287,7 @@ def test_clear_cache_resets(dash_duo, geojson_file, scores_file):
 	dash_duo.wait_for_contains_text("#empty-state", "Load an atlas", timeout=20)
 
 
-def test_downloads_emit_files(dash_duo, geojson_file, scores_file):
+def test_downloads_emit_files(dash_duo: DashComposite, geojson_file: str, scores_file: str) -> None:
 	"""download_geojson / download_scores stream files to the browser."""
 
 	_start(dash_duo)
@@ -289,14 +301,14 @@ def test_downloads_emit_files(dash_duo, geojson_file, scores_file):
 	_wait(dash_duo, lambda: dash_duo.find_element("#save-scores-btn").is_enabled())
 	dash_duo.find_element("#save-scores-btn").click()
 
-	def downloaded(name):
+	def downloaded(name: str) -> bool:
 		return os.path.exists(os.path.join(dash_duo.download_path, name))
 
 	_wait(dash_duo, lambda: downloaded("brain_slices.geojson"), timeout=20)
 	_wait(dash_duo, lambda: downloaded("region_scores.csv"), timeout=20)
 
 
-def test_export_current_slice(dash_duo, geojson_file, scores_file):
+def test_export_current_slice(dash_duo: DashComposite, geojson_file: str, scores_file: str) -> None:
 	"""export_slice builds the static figure and streams it as a browser download."""
 	_start(dash_duo)
 	dash_duo.wait_for_element("#brain-graph", timeout=20)
@@ -310,7 +322,9 @@ def test_export_current_slice(dash_duo, geojson_file, scores_file):
 	_wait(dash_duo, lambda: os.path.exists(path), timeout=20)
 
 
-def test_process_data_background(dash_duo, geojson_file, quint_dir, metadata_csv):
+def test_process_data_background(
+	dash_duo: DashComposite, geojson_file: str, quint_dir: str, metadata_csv: str
+) -> None:
 	"""The background process_data callback runs score_table on real QUINT files
 	(network-free), populating the scores store and the group select via
 	populate_groups - exercising toggle_process_btn and the background worker."""

@@ -4,9 +4,12 @@ brainglobe_atlasapi's BrainGlobeAtlas is replaced by an in-memory fake so nothin
 """
 
 import json
+from collections.abc import Callable
 from types import SimpleNamespace
+from typing import Any, Never
 
 import numpy as np
+import pandas as pd
 import pytest
 
 import geobrain.brainglobe_atlas as atlas_module
@@ -17,12 +20,12 @@ from geobrain.io import load_atlas
 
 
 def _fake_atlas(
-	name="fake_mouse_25um",
-	species="Mus musculus",
-	origin=("a", "s", "r"),
-	resolution=(25.0, 25.0, 25.0),
-	annotation=None,
-):
+	name: str = "fake_mouse_25um",
+	species: str = "Mus musculus",
+	origin: tuple[str, str, str] = ("a", "s", "r"),
+	resolution: tuple[float, float, float] = (25.0, 25.0, 25.0),
+	annotation: np.ndarray | None = None,
+) -> SimpleNamespace:
 	structures = {
 		997: {
 			"id": 997,
@@ -61,10 +64,10 @@ def _fake_atlas(
 
 
 @pytest.fixture
-def use_fake_atlas(monkeypatch):
+def use_fake_atlas(monkeypatch: pytest.MonkeyPatch) -> Callable[..., SimpleNamespace]:
 	"""Patch brainglobe_atlasapi's BrainGlobeAtlas; call the returned function with _fake_atlas kwargs."""
 
-	def install(**kwargs):
+	def install(**kwargs: Any) -> SimpleNamespace:
 		fake = _fake_atlas(**kwargs)
 		monkeypatch.setattr(atlas_module, "_BGAtlas", lambda name: fake)
 		return fake
@@ -75,7 +78,7 @@ def use_fake_atlas(monkeypatch):
 # --- BrainGlobeAtlas -----------------------------------------------------
 
 
-def test_structure_df_schema_and_values(use_fake_atlas):
+def test_structure_df_schema_and_values(use_fake_atlas: Callable[..., SimpleNamespace]) -> None:
 	use_fake_atlas()
 	df = BrainGlobeAtlas("fake_mouse_25um").structure_df
 
@@ -96,7 +99,9 @@ def test_structure_df_schema_and_values(use_fake_atlas):
 	assert rows[182305693]["parent_structure_id"] == 182305689
 
 
-def test_structure_df_serializes_to_valid_json(use_fake_atlas):
+def test_structure_df_serializes_to_valid_json(
+	use_fake_atlas: Callable[..., SimpleNamespace],
+) -> None:
 	# NaN would be written as a bare `NaN` token, which is not valid JSON.
 	use_fake_atlas()
 	records = BrainGlobeAtlas("fake_mouse_25um").structure_df.to_dict(orient="records")
@@ -107,19 +112,23 @@ def test_structure_df_serializes_to_valid_json(use_fake_atlas):
 	"species, expected",
 	[("Mus musculus", "mouse"), ("mus musculus ", "mouse"), ("Homo sapiens", "Homo sapiens")],
 )
-def test_species_maps_to_common_name(use_fake_atlas, species, expected):
+def test_species_maps_to_common_name(
+	use_fake_atlas: Callable[..., SimpleNamespace], species: str, expected: str
+) -> None:
 	use_fake_atlas(species=species)
 	assert BrainGlobeAtlas("fake").species == expected
 
 
-def test_name_and_resolution(use_fake_atlas):
+def test_name_and_resolution(use_fake_atlas: Callable[..., SimpleNamespace]) -> None:
 	use_fake_atlas(name="allen_mouse_25um")
 	atlas = load_atlas("allen_mouse_25um")
 	assert atlas.name == "allen_mouse_25um"
 	assert atlas.resolution_um == 25.0
 
 
-def test_anisotropic_atlas_exposes_voxel_size(use_fake_atlas):
+def test_anisotropic_atlas_exposes_voxel_size(
+	use_fake_atlas: Callable[..., SimpleNamespace],
+) -> None:
 	use_fake_atlas(resolution=(2.542, 1.2407, 1.2407))
 	atlas = BrainGlobeAtlas("fake")
 	assert atlas.voxel_size_um == (2.542, 1.2407, 1.2407)
@@ -127,7 +136,7 @@ def test_anisotropic_atlas_exposes_voxel_size(use_fake_atlas):
 		atlas.resolution_um
 
 
-def test_build_slice_geometry_stretches_anisotropic_voxels(structure_df):
+def test_build_slice_geometry_stretches_anisotropic_voxels(structure_df: pd.DataFrame) -> None:
 	# AP voxels twice as long as DV/LR: in a horizontal slice (rows = AP) a
 	# 4x4-voxel block must be drawn twice as tall as it is wide.
 	vol = np.zeros((10, 3, 10), dtype=np.uint32)
@@ -151,7 +160,7 @@ def test_build_slice_geometry_stretches_anisotropic_voxels(structure_df):
 	assert height == pytest.approx(2 * width, rel=0.1)
 
 
-def test_non_asr_origin_raises(use_fake_atlas):
+def test_non_asr_origin_raises(use_fake_atlas: Callable[..., SimpleNamespace]) -> None:
 	use_fake_atlas(origin=("l", "s", "a"))
 	with pytest.raises(ValueError, match="standard 'asr'"):
 		BrainGlobeAtlas("fake")
@@ -160,7 +169,9 @@ def test_non_asr_origin_raises(use_fake_atlas):
 # --- species downstream: build_geojson / build_slice_geometry ---------------
 
 
-def test_build_geojson_from_non_mouse_atlas_by_index(use_fake_atlas, synthetic_volume):
+def test_build_geojson_from_non_mouse_atlas_by_index(
+	use_fake_atlas: Callable[..., SimpleNamespace], synthetic_volume: np.ndarray
+) -> None:
 	use_fake_atlas(species="Homo sapiens", annotation=synthetic_volume)
 	atlas = BrainGlobeAtlas("fake_human")
 	geojson = build_geojson(
@@ -178,7 +189,9 @@ def test_build_geojson_from_non_mouse_atlas_by_index(use_fake_atlas, synthetic_v
 	json.loads(json.dumps(geojson, allow_nan=False))
 
 
-def test_build_geojson_non_mouse_rejects_bregma_coords(synthetic_volume, structure_df):
+def test_build_geojson_non_mouse_rejects_bregma_coords(
+	synthetic_volume: np.ndarray, structure_df: pd.DataFrame
+) -> None:
 	with pytest.raises(ValueError, match="only supported for species='mouse'"):
 		build_geojson(
 			volume=synthetic_volume,
@@ -189,7 +202,9 @@ def test_build_geojson_non_mouse_rejects_bregma_coords(synthetic_volume, structu
 		)
 
 
-def test_build_geojson_mouse_keeps_coordinates(synthetic_volume, structure_df):
+def test_build_geojson_mouse_keeps_coordinates(
+	synthetic_volume: np.ndarray, structure_df: pd.DataFrame
+) -> None:
 	geojson = build_geojson(
 		volume=synthetic_volume,
 		structure_df=structure_df,
@@ -202,8 +217,8 @@ def test_build_geojson_mouse_keeps_coordinates(synthetic_volume, structure_df):
 
 @pytest.mark.parametrize("species, has_coord", [("mouse", True), ("Homo sapiens", False)])
 def test_build_slice_geometry_coordinate_by_species(
-	synthetic_volume, structure_df, species, has_coord
-):
+	synthetic_volume: np.ndarray, structure_df: pd.DataFrame, species: str, has_coord: bool
+) -> None:
 	_, slices = figure.build_slice_geometry(
 		volume=synthetic_volume,
 		structure_df=structure_df,
@@ -226,11 +241,13 @@ def test_build_slice_geometry_coordinate_by_species(
 		("mystery_brain_10um", atlas_module.OTHER_SPECIES),
 	],
 )
-def test_atlas_species_from_name(name, species):
+def test_atlas_species_from_name(name: str, species: str) -> None:
 	assert atlas_module.atlas_species_from_name(name) == species
 
 
-def test_list_available_atlases_merges_remote_and_downloaded(monkeypatch):
+def test_list_available_atlases_merges_remote_and_downloaded(
+	monkeypatch: pytest.MonkeyPatch,
+) -> None:
 	monkeypatch.setattr(
 		atlas_module.list_atlases,
 		"get_all_atlases_lastversions",
@@ -253,8 +270,10 @@ def test_list_available_atlases_merges_remote_and_downloaded(monkeypatch):
 	assert not rows.loc["allen_mouse_25um", "downloaded"]
 
 
-def test_list_available_atlases_offline_falls_back_to_allen_mouse(monkeypatch):
-	def _offline():
+def test_list_available_atlases_offline_falls_back_to_allen_mouse(
+	monkeypatch: pytest.MonkeyPatch,
+) -> None:
+	def _offline() -> Never:
 		raise ConnectionError("no network")
 
 	monkeypatch.setattr(atlas_module.list_atlases, "get_all_atlases_lastversions", _offline)
@@ -268,7 +287,7 @@ def test_list_available_atlases_offline_falls_back_to_allen_mouse(monkeypatch):
 	assert list(catalog["name"]) == [f"allen_mouse_{r}um" for r in (10, 25, 50, 100)]
 
 
-def test_ui_atlas_options_chain():
+def test_ui_atlas_options_chain() -> None:
 	from geobrain.app import layout
 
 	catalog = atlas_module.pd.DataFrame(
@@ -287,7 +306,7 @@ def test_ui_atlas_options_chain():
 	assert layout.pick_option(res, "missing") == "allen_mouse_25um"
 
 
-def test_build_geojson_stretches_anisotropic_voxels(structure_df):
+def test_build_geojson_stretches_anisotropic_voxels(structure_df: pd.DataFrame) -> None:
 	# AP voxels twice as long as DV/LR: in a horizontal slice (rows = AP) a
 	# 4x4-voxel block is twice as tall as wide, also after lon/lat scaling.
 	vol = np.zeros((10, 3, 10), dtype=np.uint32)
@@ -312,7 +331,7 @@ def test_build_geojson_stretches_anisotropic_voxels(structure_df):
 	assert feat["properties"]["voxel_size_um"] == [20.0, 10.0, 10.0]
 
 
-def test_download_progress_reports_and_restores():
+def test_download_progress_reports_and_restores() -> None:
 	"""Inside the block BrainGlobe's fsspec callback reports (done, total) to the
 	handler; afterwards the original callback class is back in place."""
 	from brainglobe_atlasapi import bg_atlas, core
