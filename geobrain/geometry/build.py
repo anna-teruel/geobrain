@@ -16,10 +16,10 @@ from skimage import measure
 from tqdm.auto import tqdm
 
 from geobrain.geometry.coord_system import (
+	SLICE_AXIS,
 	coord_mm_to_slice_index,
 	pixel_scale,
 	range_mm_to_slice_indices,
-	slice_axis,
 	slice_index_to_coordinate_mm,
 )
 from geobrain.types import Dims, Geometry, Orientation, PolygonMode, Region, SliceMeta
@@ -49,7 +49,7 @@ def get_slice_view(
 	    IndexError: If index is outside the volume along that axis.
 	"""
 	try:
-		axis = slice_axis(orientation)
+		axis = SLICE_AXIS[orientation]
 	except KeyError:
 		raise ValueError(f"Unknown orientation: {orientation}") from None
 	n = volume.shape[axis]
@@ -300,7 +300,7 @@ def build_geometry(
 	voxel = (float(vx), float(vy), float(vz))
 	# Voxel size along the slicing axis: the one that turns mm into slice
 	# indices (bregma coordinates are mouse-only, whose atlases are isotropic).
-	resolution_um = voxel[slice_axis(orientation)]
+	resolution_um = voxel[SLICE_AXIS[orientation]]
 
 	if coords_mm is not None:
 		slice_indices = [

@@ -186,9 +186,18 @@ def test_atlas_range_mm_to_slice_indices() -> None:
 
 
 def test_slice_axis_matches_get_slice_view() -> None:
-	from geobrain.geometry.coord_system import slice_axis
+	from geobrain.geometry.coord_system import SLICE_AXIS
 
-	assert [slice_axis(o) for o in ("coronal", "horizontal", "sagittal")] == [0, 1, 2]
+	assert [SLICE_AXIS[o] for o in ("coronal", "horizontal", "sagittal")] == [0, 1, 2]
+
+
+def test_axis_tables_are_read_only() -> None:
+	from geobrain.geometry.coord_system import PLANE_AXES, SLICE_AXIS
+
+	with pytest.raises(TypeError):
+		SLICE_AXIS["coronal"] = 1  # ty: ignore[invalid-assignment]
+	with pytest.raises(TypeError):
+		PLANE_AXES["coronal"] = (0, 1)  # ty: ignore[invalid-assignment]
 
 
 def test_labelled_slice_bounds_ignores_empty_padding() -> None:
@@ -203,11 +212,11 @@ def test_labelled_slice_bounds_ignores_empty_padding() -> None:
 
 
 def test_pixel_scale_and_plane_axes() -> None:
-	from geobrain.geometry.coord_system import pixel_scale, slice_plane_axes
+	from geobrain.geometry.coord_system import PLANE_AXES, pixel_scale
 
-	assert slice_plane_axes("coronal") == (1, 2)
-	assert slice_plane_axes("horizontal") == (0, 2)
-	assert slice_plane_axes("sagittal") == (0, 1)
+	assert PLANE_AXES["coronal"] == (1, 2)
+	assert PLANE_AXES["horizontal"] == (0, 2)
+	assert PLANE_AXES["sagittal"] == (0, 1)
 	voxel = (2.542, 1.2407, 1.2407)  # kocher_bumblebee_2.542um
 	assert pixel_scale("coronal", voxel) == (1.0, 1.0)
 	assert pixel_scale("horizontal", voxel) == pytest.approx((1.0, 2.542 / 1.2407))

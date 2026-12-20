@@ -6,6 +6,8 @@ from geobrain.geometry.build import (
 	mask_to_polygon,
 )
 from geobrain.geometry.coord_system import (
+	PLANE_AXES,
+	SLICE_AXIS,
 	CCFConfig,
 	atlas_extent_mm,
 	atlas_range_mm_to_slice_indices,
@@ -15,9 +17,7 @@ from geobrain.geometry.coord_system import (
 	labelled_slice_bounds,
 	pixel_scale,
 	range_mm_to_slice_indices,
-	slice_axis,
 	slice_index_to_coordinate_mm,
-	slice_plane_axes,
 )
 from geobrain.io import (
 	figure_to_bytes,
@@ -78,8 +78,8 @@ __all__ = [
 	"pixel_scale",
 	"get_ccf_config",
 	"range_mm_to_slice_indices",
-	"slice_axis",
-	"slice_plane_axes",
+	"PLANE_AXES",
+	"SLICE_AXIS",
 	"slice_index_to_coordinate_mm",
 	"load_geometry",
 	"save_geometry",

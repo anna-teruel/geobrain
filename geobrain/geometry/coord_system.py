@@ -5,17 +5,24 @@ approximate AP coordinates relative to bregma.
 https://community.brain-map.org/t/how-to-transform-ccf-x-y-z-coordinates-into-stereotactic-coordinates/1858
 """
 
+from collections.abc import Mapping
 from dataclasses import dataclass
+from types import MappingProxyType
 
 import numpy as np
 
 from geobrain.types import Orientation
 
-# Volume axis perpendicular to each section plane (matches get_slice_view).
-_SLICE_AXIS = {"coronal": 0, "horizontal": 1, "sagittal": 2}
+# Read-only on purpose; can become the builtin frozendict once requires-python reaches 3.15.
+# Volume axis perpendicular to each section plane (AP=0, DV=1, LR=2).
+SLICE_AXIS: Mapping[Orientation, int] = MappingProxyType(
+	{"coronal": 0, "horizontal": 1, "sagittal": 2}
+)
 
 # Volume axes along a slice's rows and columns (matches get_slice_view).
-_PLANE_AXES = {"coronal": (1, 2), "horizontal": (0, 2), "sagittal": (0, 1)}
+PLANE_AXES: Mapping[Orientation, tuple[int, int]] = MappingProxyType(
+	{"coronal": (1, 2), "horizontal": (0, 2), "sagittal": (0, 1)}
+)
 
 
 def _require_mouse(species: str) -> None:
@@ -54,16 +61,6 @@ def has_bregma(species: str) -> bool:
 	return species.lower() == "mouse"
 
 
-def slice_axis(orientation: Orientation) -> int:
-	"""Volume axis perpendicular to ``orientation``'s section plane (AP=0, DV=1, LR=2)."""
-	return _SLICE_AXIS[orientation]
-
-
-def slice_plane_axes(orientation: Orientation) -> tuple[int, int]:
-	"""Volume axes (row_axis, col_axis) of a 2D slice from get_slice_view."""
-	return _PLANE_AXES[orientation]
-
-
 def pixel_scale(
 	orientation: Orientation,
 	voxel_size_um: tuple[float, float, float],
@@ -73,7 +70,7 @@ def pixel_scale(
 	y = row) to true proportions, relative to the atlas's finest voxel size.
 	Both are 1.0 for isotropic atlases.
 	"""
-	row_axis, col_axis = _PLANE_AXES[orientation]
+	row_axis, col_axis = PLANE_AXES[orientation]
 	finest = min(voxel_size_um)
 	return voxel_size_um[col_axis] / finest, voxel_size_um[row_axis] / finest
 
@@ -87,7 +84,7 @@ def atlas_extent_mm(
 	Extent in mm of the volume along the axis sliced by ``orientation``,
 	i.e. the position of its last slice measured from its first one.
 	"""
-	return (volume_shape[_SLICE_AXIS[orientation]] - 1) * resolution_um / 1000.0
+	return (volume_shape[SLICE_AXIS[orientation]] - 1) * resolution_um / 1000.0
 
 
 def labelled_slice_bounds(
@@ -148,7 +145,7 @@ def atlas_range_mm_to_slice_indices(
 	Raises:
 	    ValueError: if step_mm is not positive.
 	"""
-	n_slices = volume_shape[_SLICE_AXIS[orientation]]
+	n_slices = volume_shape[SLICE_AXIS[orientation]]
 	lo_mm, hi_mm = sorted((start_mm, end_mm))
 	if step_mm is None:
 		coords = np.arange(lo_mm, hi_mm + 1e-9, resolution_um / 1000.0)
@@ -230,6 +227,19 @@ def get_ccf_config(resolution_um: float, species: str = "mouse") -> CCFConfig:
 	)
 
 
+def _bregma_index(orientation: Orientation, resolution_um: float, species: str) -> int:
+	"""Bregma's slice index along the axis ``orientation`` slices."""
+	cfg = get_ccf_config(resolution_um, species=species)
+	by_orientation = {
+		"coronal": cfg.bregma_ap_index,
+		"sagittal": cfg.bregma_ml_index,
+		"horizontal": cfg.bregma_dv_index,
+	}
+	if orientation not in by_orientation:
+		raise ValueError(f"Unknown orientation: {orientation}")
+	return by_orientation[orientation]
+
+
 def coord_mm_to_slice_index(
 	coord_mm: float,
 	orientation: Orientation = "coronal",
@@ -283,24 +293,10 @@ def coord_mm_to_slice_index(
 
 	    So, AP = -2.0 mm approximately corresponds to Allen Coronal slice index 308.
 	"""
-	cfg = get_ccf_config(resolution_um, species=species)
-	offset_voxels = round(
-		(coord_mm * 1000.0) / cfg.resolution_um
-	)  # how many slices away from bregma your coord is
-
-	if orientation == "coronal":
-		# +AP --> anterior to Bregma
-		# -AP --> posterior to Bregma
-		# the Allen axis 1 increases posteriorly
-		return int(cfg.bregma_ap_index - offset_voxels)
-
-	if orientation == "sagittal":
-		return int(cfg.bregma_ml_index - offset_voxels)
-
-	if orientation == "horizontal":
-		return int(cfg.bregma_dv_index - offset_voxels)
-
-	raise ValueError(f"Unknown orientation: {orientation}")
+	# Slice indices grow posteriorly, ventrally and leftward ("asr"), opposite
+	# to the positive stereotaxic direction, hence bregma minus offset.
+	offset_voxels = round(coord_mm * 1000.0 / resolution_um)
+	return int(_bregma_index(orientation, resolution_um, species) - offset_voxels)
 
 
 def slice_index_to_coordinate_mm(
@@ -326,21 +322,8 @@ def slice_index_to_coordinate_mm(
 	Raises:
 	    ValueError: if species is not 'mouse'.
 	"""
-	cfg = get_ccf_config(resolution_um, species=species)
-
-	if orientation == "coronal":
-		offset_voxels = cfg.bregma_ap_index - slice_index
-
-	elif orientation == "sagittal":
-		offset_voxels = cfg.bregma_ml_index - slice_index
-
-	elif orientation == "horizontal":
-		offset_voxels = cfg.bregma_dv_index - slice_index
-
-	else:
-		raise ValueError(f"Unknown orientation: {orientation}")
-
-	return (offset_voxels * cfg.resolution_um) / 1000.0
+	offset_voxels = _bregma_index(orientation, resolution_um, species) - slice_index
+	return (offset_voxels * resolution_um) / 1000.0
 
 
 def range_mm_to_slice_indices(
@@ -383,7 +366,8 @@ def range_mm_to_slice_indices(
 	    Sorted unique Allen slice indices.
 
 	Raises:
-	    ValueError: if species is not "mouse".
+	    ValueError: if species is not "mouse", step_mm is not positive, or
+	    neither coords_mm nor both start_mm and end_mm are given.
 	"""
 	if coords_mm is not None:
 		indices = [
@@ -420,22 +404,21 @@ def range_mm_to_slice_indices(
 	if step_mm <= 0:
 		raise ValueError("step_mm must be positive.")
 
-	else:
-		lo_mm, hi_mm = sorted((start_mm, end_mm))
-		# np.arange's upper bound is padded by step_mm so the endpoint is
-		# included when it divides evenly; clip so a non-dividing step never
-		# samples a coordinate past hi_mm.
-		coords = np.arange(lo_mm, hi_mm + step_mm, step_mm)
-		coords = coords[coords <= hi_mm + 1e-9]
+	lo_mm, hi_mm = sorted((start_mm, end_mm))
+	# np.arange's upper bound is padded by step_mm so the endpoint is
+	# included when it divides evenly; clip so a non-dividing step never
+	# samples a coordinate past hi_mm.
+	coords = np.arange(lo_mm, hi_mm + step_mm, step_mm)
+	coords = coords[coords <= hi_mm + 1e-9]
 
-		indices = [
-			coord_mm_to_slice_index(
-				coord_mm=c,
-				orientation=orientation,
-				resolution_um=resolution_um,
-				species=species,
-			)
-			for c in coords
-		]
+	indices = [
+		coord_mm_to_slice_index(
+			coord_mm=c,
+			orientation=orientation,
+			resolution_um=resolution_um,
+			species=species,
+		)
+		for c in coords
+	]
 
-		return sorted(set(indices))
+	return sorted(set(indices))

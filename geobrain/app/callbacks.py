@@ -484,7 +484,7 @@ def register_callbacks(app: Dash) -> None:
 			hint = "Positions in mm relative to bregma."
 			return "Start (mm)", "End (mm)", hint, *BREGMA_DEFAULT_RANGE
 
-		axis = geobrain.slice_axis(orientation)
+		axis = geobrain.SLICE_AXIS[orientation]
 		res = cache.get(session_id, "voxel_size_um", (25.0, 25.0, 25.0))[axis]
 		extent = geobrain.atlas_extent_mm(shape, orientation, res)
 		lo, hi = cache.get(session_id, "tissue_bounds", ((0, shape[axis] - 1),) * 3)[axis]
@@ -540,7 +540,7 @@ def register_callbacks(app: Dash) -> None:
 		voxel = cache.get(session_id, "voxel_size_um", (25.0, 25.0, 25.0))
 		# Voxel size along the slicing axis: the only one that turns mm into
 		# slice indices (and the only one there is for isotropic atlases).
-		axis = geobrain.slice_axis(orientation)
+		axis = geobrain.SLICE_AXIS[orientation]
 		res = voxel[axis]
 		species = cache.get(session_id, "coord_species", "none")
 		step = float(step_mm) if step_mm else None
