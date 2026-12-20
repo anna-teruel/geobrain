@@ -5,7 +5,7 @@ from collections.abc import Callable
 import numpy as np
 import pytest
 
-from geobrain.coord_system import (
+from geobrain.geometry.coord_system import (
 	_require_mouse,
 	coord_mm_to_slice_index,
 	get_ccf_config,
@@ -156,14 +156,14 @@ def test_species_guard_propagates_to_public_api(
 
 
 def test_has_bregma_only_for_mouse() -> None:
-	from geobrain.coord_system import has_bregma
+	from geobrain.geometry.coord_system import has_bregma
 
 	assert has_bregma("mouse") and has_bregma("Mouse")
 	assert not has_bregma("Homo sapiens")
 
 
 def test_atlas_range_mm_to_slice_indices() -> None:
-	from geobrain.coord_system import atlas_extent_mm, atlas_range_mm_to_slice_indices
+	from geobrain.geometry.coord_system import atlas_extent_mm, atlas_range_mm_to_slice_indices
 
 	shape = (40, 30, 20)  # coronal 40, horizontal 30, sagittal 20 slices
 	assert atlas_extent_mm(shape, "coronal", 500) == 19.5
@@ -186,13 +186,13 @@ def test_atlas_range_mm_to_slice_indices() -> None:
 
 
 def test_slice_axis_matches_get_slice_view() -> None:
-	from geobrain.coord_system import slice_axis
+	from geobrain.geometry.coord_system import slice_axis
 
 	assert [slice_axis(o) for o in ("coronal", "horizontal", "sagittal")] == [0, 1, 2]
 
 
 def test_labelled_slice_bounds_ignores_empty_padding() -> None:
-	from geobrain.coord_system import labelled_slice_bounds
+	from geobrain.geometry.coord_system import labelled_slice_bounds
 
 	vol = np.zeros((40, 20, 30), dtype=np.uint32)
 	vol[5:9, 2:4, 10:25] = 7
@@ -203,7 +203,7 @@ def test_labelled_slice_bounds_ignores_empty_padding() -> None:
 
 
 def test_pixel_scale_and_plane_axes() -> None:
-	from geobrain.coord_system import pixel_scale, slice_plane_axes
+	from geobrain.geometry.coord_system import pixel_scale, slice_plane_axes
 
 	assert slice_plane_axes("coronal") == (1, 2)
 	assert slice_plane_axes("horizontal") == (0, 2)

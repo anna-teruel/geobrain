@@ -5,11 +5,12 @@ never touches the network (Allen Institute downloads are mocked or avoided).
 """
 
 from pathlib import Path
-from typing import Any
 
 import numpy as np
 import pandas as pd
 import pytest
+
+from geobrain.types import Geometry, Region, SliceMeta
 
 
 @pytest.fixture
@@ -44,7 +45,7 @@ def synthetic_volume() -> np.ndarray:
 	Shape is (3, 30, 30) so coronal slicing (axis 0) yields indices 0-2.
 	Slice 1 holds a solid 20x20 block of region id 315; everything else is
 	background (0). The block is far larger than the default min_area_px, so
-	build_geojson is guaranteed to emit one feature.
+	build_geometry is guaranteed to emit one region.
 	"""
 	vol = np.zeros((3, 30, 30), dtype=np.uint32)
 	vol[1, 5:25, 5:25] = 315
@@ -170,40 +171,31 @@ def metadata_csv(tmp_path: Path) -> str:
 
 
 @pytest.fixture
-def sample_geojson() -> dict:
-	"""Small lon/lat FeatureCollection with two regions plus an excluded one."""
+def sample_geometry() -> tuple[Geometry, list[SliceMeta]]:
+	"""Small ``(geometry, slices)`` pair: two scored regions plus an excluded one
+	on slice 1, as build_geometry returns it."""
 
-	def feature(rid: int, name: str, square: list[list[float]]) -> dict[str, Any]:
-		return {
-			"type": "Feature",
-			"properties": {
-				"feature_id": f"1_{rid}",
-				"Region ID": rid,
-				"Region name": name,
-				"slice_index": 1,
-				"coordinate_mm": -2.0,
-				"orientation": "coronal",
-				"resolution_um": 25,
-			},
-			"geometry": {"type": "MultiPolygon", "coordinates": [[square]]},
-		}
+	def region(rid: int, name: str, x0: float) -> Region:
+		ring = [[x0, x0], [x0 + 1.0, x0], [x0 + 1.0, x0 + 1.0], [x0, x0 + 1.0], [x0, x0]]
+		return {"rid": rid, "name": name, "rings": [ring]}
 
-	sq_a = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0], [0.0, 0.0]]
-	sq_b = [[2.0, 2.0], [3.0, 2.0], [3.0, 3.0], [2.0, 3.0], [2.0, 2.0]]
-	sq_root = [[4.0, 4.0], [5.0, 4.0], [5.0, 5.0], [4.0, 5.0], [4.0, 4.0]]
-	return {
-		"type": "FeatureCollection",
-		"features": [
-			feature(315, "Isocortex", sq_a),
-			feature(672, "Caudoputamen", sq_b),
-			feature(997, "root", sq_root),
-		],
+	geometry: Geometry = {
+		"by_slice": {
+			"1": [
+				region(315, "Isocortex", 0.0),
+				region(672, "Caudoputamen", 2.0),
+				region(997, "root", 4.0),
+			]
+		},
+		"dims": {"w": 6, "h": 6},
+		"orientation": "coronal",
 	}
+	return geometry, [{"slice_index": 1, "coordinate_mm": -2.0}]
 
 
 @pytest.fixture
 def score_df() -> pd.DataFrame:
-	"""Region-level score table aligned with sample_geojson."""
+	"""Region-level score table aligned with sample_geometry."""
 	return pd.DataFrame(
 		{
 			"Region ID": [315, 672],

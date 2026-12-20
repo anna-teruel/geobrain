@@ -1,27 +1,31 @@
-"""Tests for I/O helpers: GeoJSON / score loading and figure export."""
+"""Tests for I/O helpers: geometry / score loading and figure export."""
 
 import json
 import os
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
 import pandas as pd
 import plotly.graph_objects as go
 import pytest
+from pydantic import ValidationError
 
 import geobrain.io as geobrain_io
 from geobrain.io import (
 	SCORE_INPUT,
+	figure_to_bytes,
 	from_table,
 	get_supported_source_software,
-	load_geojson,
+	load_geometry,
 	load_quantification,
 	load_score,
 	register_loader,
 	save_figure,
+	save_geometry,
 	validate_quantification,
 )
+from geobrain.types import Geometry, SliceMeta
 
 
 def test_load_score_roundtrip(tmp_path: Path) -> None:
@@ -32,12 +36,51 @@ def test_load_score_roundtrip(tmp_path: Path) -> None:
 	pd.testing.assert_frame_equal(out, src)
 
 
-def test_load_geojson_roundtrip(tmp_path: Path, sample_geojson: dict) -> None:
-	path = tmp_path / "slice.geojson"
-	path.write_text(json.dumps(sample_geojson), encoding="utf-8")
-	out = load_geojson(str(path))
-	assert out["type"] == "FeatureCollection"
-	assert len(out["features"]) == len(sample_geojson["features"])
+def test_geometry_roundtrip(
+	tmp_path: Path, sample_geometry: tuple[Geometry, list[SliceMeta]]
+) -> None:
+	geometry, slices = sample_geometry
+	path = save_geometry(geometry, slices, str(tmp_path / "sub" / "slices.json"))
+	assert os.path.isabs(path)
+	assert load_geometry(path) == (geometry, slices)
+
+
+@pytest.mark.parametrize(
+	"breakage",
+	[
+		lambda d: d.pop("slices"),
+		lambda d: d["geometry"].update(dims=None),  # pixel frame is required
+		lambda d: d["geometry"].update(orientation="diagonal"),
+		lambda d: d["geometry"]["by_slice"]["1"][0].__setitem__(1, "M1 2 l3"),  # bad path
+		lambda d: d["slices"][0].update(slice_index="one"),
+	],
+)
+def test_load_geometry_rejects_bad_files(
+	tmp_path: Path,
+	sample_geometry: tuple[Geometry, list[SliceMeta]],
+	breakage: Callable[[dict[str, Any]], object],
+) -> None:
+	path = save_geometry(*sample_geometry, str(tmp_path / "slices.json"))
+	with open(path, encoding="utf-8") as f:
+		data = json.load(f)
+	breakage(data)
+	with open(path, "w", encoding="utf-8") as f:
+		json.dump(data, f)
+	with pytest.raises(ValidationError):
+		load_geometry(path)
+
+
+@pytest.mark.parametrize(
+	("data", "expected"),
+	[
+		(b'{"geometry": {}, "slices": []}', "geometry.v: Field required"),
+		(b"[]", "file: Input should be an object"),
+	],
+)
+def test_format_validation_error_names_first_bad_field(data: bytes, expected: str) -> None:
+	with pytest.raises(ValidationError) as info:
+		geobrain_io.geometry_from_json(data)
+	assert geobrain_io.format_validation_error(info.value) == expected
 
 
 def test_save_figure_html(tmp_path: Path) -> None:
@@ -46,6 +89,11 @@ def test_save_figure_html(tmp_path: Path) -> None:
 	assert os.path.isabs(out_path)
 	assert out_path.endswith("fig.html")
 	assert os.path.exists(out_path)
+
+
+def test_figure_to_bytes_html() -> None:
+	fig = go.Figure(go.Scatter(x=[0, 1], y=[0, 1]))
+	assert b"plotly" in figure_to_bytes(fig, "html", include_plotlyjs="cdn")
 
 
 def test_save_figure_creates_missing_dir(tmp_path: Path) -> None:

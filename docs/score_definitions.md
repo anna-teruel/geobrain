@@ -1,6 +1,6 @@
 # Understanding Scores
 
-GeoBrain computes region-level scores from QUINT `*_RefAtlasRegions.csv` exports. These scores summarize the distribution of detected objects across brain regions and can be visualized as choropleth maps.
+GeoBrain computes region-level scores from QUINT `*_RefAtlasRegions.csv` exports. These scores summarize the distribution of detected objects across brain regions and can be visualized as colored brain-slice maps.
 
 ## Overview
 

@@ -6,9 +6,9 @@ import plotly.express as px
 from dash import dcc, html
 from dash.development.base_component import Component
 
-from geobrain.app.figure import SCORE_VALUE_COLUMN
 from geobrain.brainglobe_atlas import list_available_atlases
-from geobrain.colormaps import CUSTOM_COLORSCALES
+from geobrain.render.colormaps import CUSTOM_COLORSCALES
+from geobrain.render.slice_render import SCORE_VALUE_COLUMN
 from geobrain.types import PolygonMode, ReferenceMode, RelAbundanceMethod
 
 
@@ -298,9 +298,7 @@ def _step_atlas() -> html.Div:
 							[
 								dmc.SimpleGrid(
 									[
-										_dropzone(
-											"upload-geojson", ".geojson,.json", "Slice GeoJSON"
-										),
+										_dropzone("upload-geometry", ".json", "Slice geometry"),
 										_dropzone("upload-scores", ".csv", "Scores"),
 									],
 									cols=2,
@@ -408,7 +406,7 @@ def _step_slices() -> html.Div:
 			dmc.Progress(id="geo-progress", value=0, animated=False, striped=True),
 		],
 		[
-			dmc.Button("Save GeoJSON", id="save-geo-btn", variant="default", disabled=True),
+			dmc.Button("Save geometry", id="save-geo-btn", variant="default", disabled=True),
 			dmc.Button("Build slices", id="build-geo-btn", disabled=True),
 		],
 	)
@@ -782,7 +780,7 @@ def _stage() -> html.Main:
 							dmc.Title("Load an atlas to get started", order=2, size="h3"),
 							dmc.Text(
 								"Pick a BrainGlobe atlas, build slices and compute region "
-								"scores, or reopen GeoJSON and score files saved from an "
+								"scores, or reopen geometry and score files saved from an "
 								"earlier session.",
 								size="sm",
 								c="dimmed",
@@ -895,7 +893,7 @@ def _stores() -> list[Component]:
 		dcc.Store(id="colorscale-stops-store", storage_type="memory"),
 		# Single source for render.js's score -> value column lookup.
 		dcc.Store(id="score-columns-store", data=SCORE_VALUE_COLUMN),
-		dcc.Download(id="download-geojson"),
+		dcc.Download(id="download-geometry"),
 		dcc.Download(id="download-scores"),
 		dcc.Download(id="download-pub"),
 		dcc.Download(id="download-slice"),

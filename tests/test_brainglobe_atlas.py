@@ -13,9 +13,8 @@ import pandas as pd
 import pytest
 
 import geobrain.brainglobe_atlas as atlas_module
-from geobrain.app import figure
 from geobrain.brainglobe_atlas import BrainGlobeAtlas
-from geobrain.build_geoJSON import build_geojson
+from geobrain.geometry.build import build_geometry
 from geobrain.io import load_atlas
 
 
@@ -136,12 +135,12 @@ def test_anisotropic_atlas_exposes_voxel_size(
 		atlas.resolution_um
 
 
-def test_build_slice_geometry_stretches_anisotropic_voxels(structure_df: pd.DataFrame) -> None:
+def test_build_geometry_stretches_anisotropic_voxels(structure_df: pd.DataFrame) -> None:
 	# AP voxels twice as long as DV/LR: in a horizontal slice (rows = AP) a
 	# 4x4-voxel block must be drawn twice as tall as it is wide.
 	vol = np.zeros((10, 3, 10), dtype=np.uint32)
 	vol[3:7, 1, 3:7] = 315
-	geo, _ = figure.build_slice_geometry(
+	geo, _ = build_geometry(
 		volume=vol,
 		structure_df=structure_df,
 		orientation="horizontal",
@@ -166,15 +165,15 @@ def test_non_asr_origin_raises(use_fake_atlas: Callable[..., SimpleNamespace]) -
 		BrainGlobeAtlas("fake")
 
 
-# --- species downstream: build_geojson / build_slice_geometry ---------------
+# --- species downstream: build_geometry ------------------------------------
 
 
-def test_build_geojson_from_non_mouse_atlas_by_index(
+def test_build_geometry_from_non_mouse_atlas_by_index(
 	use_fake_atlas: Callable[..., SimpleNamespace], synthetic_volume: np.ndarray
 ) -> None:
 	use_fake_atlas(species="Homo sapiens", annotation=synthetic_volume)
 	atlas = BrainGlobeAtlas("fake_human")
-	geojson = build_geojson(
+	geometry, slices = build_geometry(
 		volume=atlas.annotation,
 		structure_df=atlas.structure_df,
 		orientation="coronal",
@@ -182,18 +181,16 @@ def test_build_geojson_from_non_mouse_atlas_by_index(
 		species=atlas.species,
 		slice_indices=[1],
 	)
-	props = geojson["features"][0]["properties"]
-	assert props["Region ID"] == 315
-	assert props["coordinate_mm"] is None
-	assert props["parent_structure_id"] == 997
-	json.loads(json.dumps(geojson, allow_nan=False))
+	assert [r["rid"] for r in geometry["by_slice"]["1"]] == [315]
+	assert slices == [{"slice_index": 1, "coordinate_mm": None}]
+	json.loads(json.dumps(geometry, allow_nan=False))
 
 
-def test_build_geojson_non_mouse_rejects_bregma_coords(
+def test_build_geometry_non_mouse_rejects_bregma_coords(
 	synthetic_volume: np.ndarray, structure_df: pd.DataFrame
 ) -> None:
 	with pytest.raises(ValueError, match="only supported for species='mouse'"):
-		build_geojson(
+		build_geometry(
 			volume=synthetic_volume,
 			structure_df=structure_df,
 			orientation="coronal",
@@ -202,24 +199,11 @@ def test_build_geojson_non_mouse_rejects_bregma_coords(
 		)
 
 
-def test_build_geojson_mouse_keeps_coordinates(
-	synthetic_volume: np.ndarray, structure_df: pd.DataFrame
-) -> None:
-	geojson = build_geojson(
-		volume=synthetic_volume,
-		structure_df=structure_df,
-		orientation="coronal",
-		species="mouse",
-		slice_indices=[1],
-	)
-	assert geojson["features"][0]["properties"]["coordinate_mm"] is not None
-
-
 @pytest.mark.parametrize("species, has_coord", [("mouse", True), ("Homo sapiens", False)])
-def test_build_slice_geometry_coordinate_by_species(
+def test_build_geometry_coordinate_by_species(
 	synthetic_volume: np.ndarray, structure_df: pd.DataFrame, species: str, has_coord: bool
 ) -> None:
-	_, slices = figure.build_slice_geometry(
+	_, slices = build_geometry(
 		volume=synthetic_volume,
 		structure_df=structure_df,
 		orientation="coronal",
@@ -304,31 +288,6 @@ def test_ui_atlas_options_chain() -> None:
 	assert [o["value"] for o in res] == ["allen_mouse_25um", "allen_mouse_10um"]
 	assert res[0]["label"] == "25 µm (downloaded)"
 	assert layout.pick_option(res, "missing") == "allen_mouse_25um"
-
-
-def test_build_geojson_stretches_anisotropic_voxels(structure_df: pd.DataFrame) -> None:
-	# AP voxels twice as long as DV/LR: in a horizontal slice (rows = AP) a
-	# 4x4-voxel block is twice as tall as wide, also after lon/lat scaling.
-	vol = np.zeros((10, 3, 10), dtype=np.uint32)
-	vol[3:7, 1, 3:7] = 315
-	geojson = build_geojson(
-		volume=vol,
-		structure_df=structure_df,
-		orientation="horizontal",
-		voxel_size_um=(20.0, 10.0, 10.0),
-		species="rat",
-		slice_indices=[1],
-		min_area_px=0,
-		simplify_px=0,
-		polygon_mode="raster",
-	)
-	feat = geojson["features"][0]
-	pts = np.array([p for poly in feat["geometry"]["coordinates"] for ring in poly for p in ring])
-	width = np.ptp(pts[:, 0])
-	height = np.ptp(pts[:, 1])
-	assert height == pytest.approx(2 * width)
-	assert feat["properties"]["resolution_um"] == 10.0  # along the DV slicing axis
-	assert feat["properties"]["voxel_size_um"] == [20.0, 10.0, 10.0]
 
 
 def test_download_progress_reports_and_restores() -> None:

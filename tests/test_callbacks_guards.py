@@ -21,9 +21,10 @@ import pytest
 from dash import no_update
 
 import geobrain
-from geobrain.app import cache, figure
-from geobrain.app import callbacks as cb
-from geobrain.app.callbacks import ScoreStore
+from geobrain.app import cache
+from geobrain.app.callbacks import GroupRecords, ScoreStore
+from geobrain.render import slice_render
+from geobrain.types import Geometry, SliceMeta
 
 
 @pytest.fixture(scope="module")
@@ -32,7 +33,7 @@ def callbacks_by_name() -> dict[str, Callable[..., Any]]:
 	from geobrain.app.server import create_app
 
 	app = create_app()
-	out = {}
+	out: dict[str, Callable[..., Any]] = {}
 	for spec in app.callback_map.values():
 		fn = spec.get("callback")
 		inner = getattr(fn, "__wrapped__", None)  # clientside callbacks have neither
@@ -75,16 +76,19 @@ def _toast_color(updated_props: dict[str, Any]) -> str:
 
 
 # --------------------------------------------------------------------------- #
-# download_geojson / download_scores - empty-data guards (no toast)
+# download_geometry / download_scores - empty-data guards (no toast)
 # --------------------------------------------------------------------------- #
-def test_download_geojson_no_geometry(callbacks_by_name: dict[str, Callable[..., Any]]) -> None:
-	fn = callbacks_by_name["download_geojson"]
+def test_download_geometry_no_geometry(callbacks_by_name: dict[str, Callable[..., Any]]) -> None:
+	fn = callbacks_by_name["download_geometry"]
 	assert fn(1, None, None) is no_update
 
 
-def test_download_geojson_empty_by_slice(callbacks_by_name: dict[str, Callable[..., Any]]) -> None:
-	fn = callbacks_by_name["download_geojson"]
-	assert fn(1, {"by_slice": {}}, None) is no_update
+def test_download_geometry_empty_by_slice(
+	callbacks_by_name: dict[str, Callable[..., Any]], session: str
+) -> None:
+	cache.put(session, "geometry", {"by_slice": {}})
+	fn = callbacks_by_name["download_geometry"]
+	assert fn(1, session, None) is no_update
 
 
 def test_download_scores_no_scores(callbacks_by_name: dict[str, Callable[..., Any]]) -> None:
@@ -92,31 +96,42 @@ def test_download_scores_no_scores(callbacks_by_name: dict[str, Callable[..., An
 
 
 # --------------------------------------------------------------------------- #
-# load_cached_geojson - empty / unreadable / no-slices
+# load_cached_geometry - empty / unreadable / no-slices
 # --------------------------------------------------------------------------- #
-def test_load_cached_geojson_no_contents(callbacks_by_name: dict[str, Callable[..., Any]]) -> None:
-	result = callbacks_by_name["load_cached_geojson"](None, None, None)
+def test_load_cached_geometry_no_contents(callbacks_by_name: dict[str, Callable[..., Any]]) -> None:
+	result = callbacks_by_name["load_cached_geometry"](None, None, None)
 	assert len(result) == 8
-	assert result[6] == "Choose a GeoJSON file to load."
+	assert result[6] == "Choose a geometry file to load."
 	assert result[:6] == (no_update,) * 6
 
 
-def test_load_cached_geojson_bad_json_toasts_error(
+def test_load_cached_geometry_bad_json_toasts_error(
 	callbacks_by_name: dict[str, Callable[..., Any]], toast_ctx: dict[str, Any]
 ) -> None:
 	bad = _data_url(b"{ not valid json")
-	result = callbacks_by_name["load_cached_geojson"](bad, "x.geojson", None)
+	result = callbacks_by_name["load_cached_geometry"](bad, "x.json", None)
 	assert len(result) == 8
 	assert _toast_color(toast_ctx) == "red"
 
 
-def test_load_cached_geojson_no_slices_toasts_warning(
+def test_load_cached_geometry_validation_error_names_first_bad_field(
 	callbacks_by_name: dict[str, Callable[..., Any]], toast_ctx: dict[str, Any]
 ) -> None:
-	empty = _data_url(json.dumps({"type": "FeatureCollection", "features": []}).encode())
+	bad = _data_url(b'{"geometry": {}, "slices": []}')
+	result = callbacks_by_name["load_cached_geometry"](bad, "x.json", None)
+	assert result[6].children == "Could not read geometry file: geometry.v: Field required"
+	assert "Could not read geometry file: geometry.v: Field required" in str(toast_ctx)
+
+
+def test_load_cached_geometry_no_slices_toasts_warning(
+	callbacks_by_name: dict[str, Callable[..., Any]],
+	toast_ctx: dict[str, Any],
+	sample_geometry: tuple[Geometry, list[SliceMeta]],
+) -> None:
+	empty = _data_url(geobrain.io.geometry_to_json(sample_geometry[0], []).encode())
 	# Pass a session id so the no-slices branch is reached without allocating one.
-	result = callbacks_by_name["load_cached_geojson"](empty, "x.geojson", "test-session")
-	assert result[6] == "No slices found in that GeoJSON."
+	result = callbacks_by_name["load_cached_geometry"](empty, "x.json", "test-session")
+	assert result[6] == "No slices found in that geometry file."
 	assert _toast_color(toast_ctx) == "yellow"
 
 
@@ -152,7 +167,7 @@ def test_load_cached_scores_wrong_columns_toasts_error(
 # export_slice - missing geometry / nothing to export / export failure
 # --------------------------------------------------------------------------- #
 def _export_args(
-	session_id: str | None, scores: ScoreStore | None, slices: list[dict[str, Any]] | None
+	session_id: str | None, scores: ScoreStore | None, slices: list[SliceMeta] | None
 ) -> tuple[object, ...]:
 	"""Positional args for export_slice with placeholder render controls."""
 	return (
@@ -207,17 +222,17 @@ def test_export_slice_no_scores_exports_empty_atlas(
 	captured = {}
 
 	def fake_build_export_figure(
-		*, score_records: list[dict[str, Any]], title: str | None, **kwargs: Any
+		*, score_records: GroupRecords, title: str | None, **kwargs: Any
 	) -> str:
 		captured["score_records"] = score_records
 		captured["title"] = title
 		return "fig"
 
-	monkeypatch.setattr(figure, "build_export_figure", fake_build_export_figure)
-	monkeypatch.setattr(cb, "_figure_bytes", lambda fig, ext, **_: b"img")
+	monkeypatch.setattr(slice_render, "slice_figure", fake_build_export_figure)
+	monkeypatch.setattr(geobrain.io, "figure_to_bytes", lambda fig, ext, **_: b"img")
 
 	fn = callbacks_by_name["export_slice"]
-	slices = [{"slice_index": 1}]
+	slices: list[SliceMeta] = [{"slice_index": 1, "coordinate_mm": None}]
 	out, download = fn(*_export_args(session, None, slices))  # geometry + slices, no scores
 
 	assert captured["score_records"] == []
@@ -231,7 +246,7 @@ def test_export_slice_no_scores_exports_empty_atlas(
 # export_all_slices - missing geometry / nothing to export / no scores
 # --------------------------------------------------------------------------- #
 def _export_all_args(
-	session_id: str | None, scores: ScoreStore | None, slices: list[dict[str, Any]] | None
+	session_id: str | None, scores: ScoreStore | None, slices: list[SliceMeta] | None
 ) -> tuple[object, ...]:
 	"""Positional args for export_all_slices (background callback: no set_progress)."""
 	return (
@@ -286,17 +301,20 @@ def test_export_all_slices_no_scores_exports_empty_atlas(
 	titles = []
 
 	def fake_build_export_figure(
-		*, score_records: list[dict[str, Any]], title: str | None, **kwargs: Any
+		*, score_records: GroupRecords, title: str | None, **kwargs: Any
 	) -> str:
 		captured.append(score_records)
 		titles.append(title)
 		return "fig"
 
-	monkeypatch.setattr(figure, "build_export_figure", fake_build_export_figure)
-	monkeypatch.setattr(cb, "_figure_bytes", lambda fig, ext, **_: b"img")
+	monkeypatch.setattr(slice_render, "slice_figure", fake_build_export_figure)
+	monkeypatch.setattr(geobrain.io, "figure_to_bytes", lambda fig, ext, **_: b"img")
 
 	fn = callbacks_by_name["export_all_slices"]
-	slices = [{"slice_index": 1}, {"slice_index": 2}]
+	slices: list[SliceMeta] = [
+		{"slice_index": 1, "coordinate_mm": None},
+		{"slice_index": 2, "coordinate_mm": None},
+	]
 	progress_calls = []
 	out, download = fn(
 		progress_calls.append, *_export_all_args(session, None, slices)
@@ -322,18 +340,21 @@ def test_export_all_slices_with_scores_exports(
 	titles = []
 
 	def fake_build_export_figure(
-		*, score_records: list[dict[str, Any]], title: str | None, **kwargs: Any
+		*, score_records: GroupRecords, title: str | None, **kwargs: Any
 	) -> str:
 		captured.append(score_records)
 		titles.append(title)
 		return "fig"
 
-	monkeypatch.setattr(figure, "build_export_figure", fake_build_export_figure)
-	monkeypatch.setattr(cb, "_figure_bytes", lambda fig, ext, **_: b"img")
+	monkeypatch.setattr(slice_render, "slice_figure", fake_build_export_figure)
+	monkeypatch.setattr(geobrain.io, "figure_to_bytes", lambda fig, ext, **_: b"img")
 
 	fn = callbacks_by_name["export_all_slices"]
 	scores = {"All": [{"Region ID": 315, "density": 0.2}]}
-	slices = [{"slice_index": 1}, {"slice_index": 2}]
+	slices: list[SliceMeta] = [
+		{"slice_index": 1, "coordinate_mm": None},
+		{"slice_index": 2, "coordinate_mm": None},
+	]
 	progress_calls = []
 	out, download = fn(progress_calls.append, *_export_all_args(session, scores, slices))
 
@@ -355,11 +376,11 @@ def test_export_slice_export_failure_toasts_error(
 	def boom(**kwargs: Any) -> Never:
 		raise RuntimeError("kaleido missing")
 
-	monkeypatch.setattr(figure, "build_export_figure", boom)
+	monkeypatch.setattr(slice_render, "slice_figure", boom)
 
 	fn = callbacks_by_name["export_slice"]
 	scores = {"All": [{"Region ID": 315, "density": 0.2}]}
-	slices = [{"slice_index": 1}]
+	slices: list[SliceMeta] = [{"slice_index": 1, "coordinate_mm": None}]
 	out, download = fn(*_export_args(session, scores, slices))
 	# _status returns a dmc.Text whose first child carries the message.
 	assert "Export failed" in out.children
@@ -420,64 +441,42 @@ def test_build_geo_drops_slices_outside_atlas(
 
 
 # --------------------------------------------------------------------------- #
-# load_cached_geojson - schema validation (pydantic)
+# load_cached_geometry - schema validation (pydantic)
 # --------------------------------------------------------------------------- #
-
-
-def _feature(props: dict[str, Any], geometry: dict[str, Any]) -> dict[str, Any]:
-	return {"type": "Feature", "properties": props, "geometry": geometry}
-
-
-_SQUARE = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 0.0]]
-
-
-def test_load_cached_geojson_valid_upload(
-	callbacks_by_name: dict[str, Callable[..., Any]], toast_ctx: dict[str, Any], session: str
+def test_load_cached_geometry_valid_upload(
+	callbacks_by_name: dict[str, Callable[..., Any]],
+	toast_ctx: dict[str, Any],
+	session: str,
+	sample_geometry: tuple[Geometry, list[SliceMeta]],
 ) -> None:
-	gj = {
-		"type": "FeatureCollection",
-		"features": [
-			_feature(
-				{
-					"Region ID": 315,
-					"Region name": "Isocortex",
-					"slice_index": 4,
-					"coordinate_mm": -2,
-				},
-				{"type": "Polygon", "coordinates": [_SQUARE]},
-			)
-		],
-	}
-	result = callbacks_by_name["load_cached_geojson"](
-		_data_url(json.dumps(gj).encode()), "x.geojson", session
-	)
+	upload = _data_url(geobrain.io.geometry_to_json(*sample_geometry).encode())
+	result = callbacks_by_name["load_cached_geometry"](upload, "x.json", session)
 	geometry, slices = result[0], result[1]
-	assert slices == [{"slice_index": 4, "coordinate_mm": -2.0}]
-	assert geometry["by_slice"]["4"][0]["rid"] == 315
+	assert slices == [{"slice_index": 1, "coordinate_mm": -2.0}]
+	assert geometry["v"] == 1
+	assert geometry["by_slice"]["1"][0][0] == 315
+	assert cache.get(session, "geometry") == sample_geometry[0]
 
 
 @pytest.mark.parametrize(
-	"props, geometry, field",
+	"breakage, field",
 	[
-		({"slice_index": 1}, {"type": "Polygon", "coordinates": [_SQUARE]}, "Region ID"),
-		(
-			{"Region ID": 1, "slice_index": 1},
-			{"type": "Polygon", "coordinates": [[[0, 0, 5], [1, 0, 5], [1, 1, 5]]]},
-			"coordinates",
-		),
-		({"Region ID": 1}, {"type": "Polygon", "coordinates": [_SQUARE]}, "slice_index"),
+		(lambda d: d["geometry"].pop("dims"), "dims"),
+		(lambda d: d["geometry"]["by_slice"]["1"][0].__setitem__(0, "x"), "by_slice"),
+		(lambda d: d["slices"][0].pop("slice_index"), "slice_index"),
 	],
 )
-def test_load_cached_geojson_rejects_bad_features(
+def test_load_cached_geometry_rejects_bad_files(
 	callbacks_by_name: dict[str, Callable[..., Any]],
 	toast_ctx: dict[str, Any],
-	props: dict[str, Any],
-	geometry: dict[str, Any],
+	sample_geometry: tuple[Geometry, list[SliceMeta]],
+	breakage: Callable[[dict[str, Any]], object],
 	field: str,
 ) -> None:
-	gj = {"type": "FeatureCollection", "features": [_feature(props, geometry)]}
-	result = callbacks_by_name["load_cached_geojson"](
-		_data_url(json.dumps(gj).encode()), "x.geojson", None
+	data = json.loads(geobrain.io.geometry_to_json(*sample_geometry))
+	breakage(data)
+	result = callbacks_by_name["load_cached_geometry"](
+		_data_url(json.dumps(data).encode()), "x.json", None
 	)
 	assert result[0] is no_update
 	assert _toast_color(toast_ctx) == "red"
@@ -508,14 +507,14 @@ def test_export_slice_side_by_side_passes_every_group(
 	cache.put(session, "geometry", {"by_slice": {}, "orientation": "coronal"})
 	captured = {}
 	monkeypatch.setattr(
-		figure,
-		"build_export_figure",
+		slice_render,
+		"slice_figure",
 		lambda *, score_records, **kw: captured.update(r=score_records),
 	)
-	monkeypatch.setattr(cb, "_figure_bytes", lambda fig, ext, **_: b"img")
+	monkeypatch.setattr(geobrain.io, "figure_to_bytes", lambda fig, ext, **_: b"img")
 
 	scores = {"control": [{"Region ID": 1}], "treated": [{"Region ID": 2}], "All (mean)": []}
-	args = list(_export_args(session, scores, [{"slice_index": 1}]))
+	args = list(_export_args(session, scores, [{"slice_index": 1, "coordinate_mm": None}]))
 	args[6] = "Side by side"  # group
 	callbacks_by_name["export_slice"](*args)
 	assert captured["r"] == {"control": scores["control"], "treated": scores["treated"]}
@@ -527,11 +526,9 @@ def test_export_publication_range_guards(
 	"""No geometry, a missing bound, or a range that holds no slice each return a
 	message and no download; From/To given in either order select the slices."""
 	export = callbacks_by_name["export_publication"]
-	slices = [{"slice_index": i, "coordinate_mm": float(i)} for i in range(3)]
+	slices: list[SliceMeta] = [{"slice_index": i, "coordinate_mm": float(i)} for i in range(3)]
 
-	def call(
-		lo: float | None, hi: float | None, sl: list[dict[str, Any]] = slices
-	) -> tuple[Any, Any]:
+	def call(lo: float | None, hi: float | None, sl: list[SliceMeta] = slices) -> tuple[Any, Any]:
 		return export(
 			1,
 			session,

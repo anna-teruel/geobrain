@@ -1,14 +1,11 @@
 from geobrain.brainglobe_atlas import BrainGlobeAtlas, list_available_atlases
-from geobrain.build_geoJSON import (
-	build_geojson,
+from geobrain.geometry.build import (
+	build_geometry,
 	clean_polygons_geometry,
 	get_slice_view,
 	mask_to_polygon,
-	save_geojson,
-	scale_cartesian_to_lonlat,
 )
-from geobrain.choropleth_render import render_brain_slice
-from geobrain.coord_system import (
+from geobrain.geometry.coord_system import (
 	CCFConfig,
 	atlas_extent_mm,
 	atlas_range_mm_to_slice_indices,
@@ -23,17 +20,28 @@ from geobrain.coord_system import (
 	slice_plane_axes,
 )
 from geobrain.io import (
+	figure_to_bytes,
 	from_table,
 	get_supported_source_software,
 	load_atlas,
-	load_geojson,
+	load_geometry,
 	load_quantification,
 	load_score,
 	register_loader,
 	save_figure,
+	save_geometry,
+	save_slices,
 	validate_quantification,
 )
 from geobrain.metadata import MetadataConfig
+from geobrain.render.publication import publication_figure, slices_in_range
+from geobrain.render.slice_render import (
+	decode_geometry,
+	encode_geometry,
+	slice_figure,
+	slice_figures,
+	slice_filename,
+)
 from geobrain.scores import (
 	Scorer,
 	compute_animal_region_counts,
@@ -45,16 +53,22 @@ from geobrain.scores import (
 from geobrain.types import AreaUnit, ReferenceMode, RelAbundanceMethod, ScoreName
 
 __all__ = [
+	"slice_figure",
+	"publication_figure",
+	"slices_in_range",
+	"slice_figures",
+	"slice_filename",
+	"figure_to_bytes",
+	"save_slices",
+	"encode_geometry",
+	"decode_geometry",
 	"BrainGlobeAtlas",
 	"list_available_atlases",
 	"load_atlas",
-	"build_geojson",
+	"build_geometry",
 	"clean_polygons_geometry",
 	"get_slice_view",
 	"mask_to_polygon",
-	"save_geojson",
-	"scale_cartesian_to_lonlat",
-	"render_brain_slice",
 	"CCFConfig",
 	"atlas_extent_mm",
 	"atlas_range_mm_to_slice_indices",
@@ -67,7 +81,8 @@ __all__ = [
 	"slice_axis",
 	"slice_plane_axes",
 	"slice_index_to_coordinate_mm",
-	"load_geojson",
+	"load_geometry",
+	"save_geometry",
 	"load_score",
 	"save_figure",
 	"from_table",

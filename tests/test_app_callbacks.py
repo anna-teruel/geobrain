@@ -7,20 +7,18 @@ callbacks in ``assets/render.js`` (figure / table / slice-label).
 
 The suite is network-free: instead of downloading the Allen atlas (the
 ``load_raw`` callback, and ``build_geo`` which needs the downloaded volume), the
-stores are seeded by driving the GeoJSON / scores upload callbacks and the score
+stores are seeded by driving the geometry / scores upload callbacks and the score
 computation runs against the synthetic QUINT files from ``conftest``. The atlas
-download path's internals are covered by the unit suite (test_build_geojson.py).
+download path's internals are covered by the unit suite (test_geometry.py).
 
 Run just these:        pytest tests/test_app_callbacks.py
 Skip them (fast unit): pytest -m "not browser"
 """
 
-import json
 import os
 import sys
 from collections.abc import Callable
 from pathlib import Path
-from typing import cast
 
 import pytest
 from dash.testing.composite import DashComposite
@@ -30,6 +28,8 @@ from selenium.webdriver.remote.webelement import WebElement
 from selenium.webdriver.support.ui import WebDriverWait
 
 from geobrain.app.server import create_app
+from geobrain.io import save_geometry
+from geobrain.types import Geometry, SliceMeta
 
 # Select-all is Cmd+A on macOS and Ctrl+A elsewhere.
 SELECT_ALL = Keys.COMMAND if sys.platform == "darwin" else Keys.CONTROL
@@ -41,11 +41,9 @@ pytestmark = pytest.mark.browser
 # Fixtures: write the synthetic conftest data out to files the uploads accept.
 # --------------------------------------------------------------------------- #
 @pytest.fixture
-def geojson_file(tmp_path: Path, sample_geojson: dict) -> str:
-	"""sample_geojson (regions 315/672/997 on slice 1) written to a .geojson."""
-	path = tmp_path / "slices.geojson"
-	path.write_text(json.dumps(sample_geojson), encoding="utf-8")
-	return str(path)
+def geometry_file(tmp_path: Path, sample_geometry: tuple[Geometry, list[SliceMeta]]) -> str:
+	"""sample_geometry (regions 315/672/997 on slice 1) saved as a geometry file."""
+	return save_geometry(*sample_geometry, str(tmp_path / "slices.json"))
 
 
 @pytest.fixture
@@ -53,7 +51,7 @@ def scores_file(tmp_path: Path) -> str:
 	"""Scores CSV with two groups so populate_groups also yields 'All (mean)'.
 
 	Columns match what render.js reads (relative_abundance_z / frequency /
-	density) for region ids that exist in geojson_file.
+	density) for region ids that exist in geometry_file.
 	"""
 	path = tmp_path / "scores.csv"
 	path.write_text(
@@ -92,6 +90,13 @@ def _input(dash_duo: DashComposite, cid: str) -> WebElement:
 	if el.tag_name != "input":
 		el = el.find_element(By.CSS_SELECTOR, "input")
 	return el
+
+
+def _number(dash_duo: DashComposite, cid: str) -> float:
+	"""Numeric value of an input."""
+	raw = _input(dash_duo, cid).get_attribute("value")
+	assert raw is not None, f"#{cid} has no value"
+	return float(raw)
 
 
 def _upload(dash_duo: DashComposite, container_id: str, path: str) -> None:
@@ -140,9 +145,11 @@ def _wait(dash_duo: DashComposite, predicate: Callable[[], object], timeout: flo
 	WebDriverWait(dash_duo.driver, timeout).until(lambda d: predicate())
 
 
-def _load_geojson_and_scores(dash_duo: DashComposite, geojson_file: str, scores_file: str) -> None:
+def _load_geometry_and_scores(
+	dash_duo: DashComposite, geometry_file: str, scores_file: str
+) -> None:
 	"""Common setup: load both files and wait for the brain + table to render."""
-	_upload(dash_duo, "upload-geojson", geojson_file)
+	_upload(dash_duo, "upload-geometry", geometry_file)
 	dash_duo.wait_for_contains_text("#slice-label", "Slice index 1", timeout=20)
 	_upload(dash_duo, "upload-scores", scores_file)
 	dash_duo.wait_for_contains_text("#results-table", "Isocortex", timeout=20)
@@ -171,13 +178,13 @@ def test_app_boots_clean(dash_duo: DashComposite) -> None:
 	assert not errors, errors
 
 
-def test_load_geojson_renders_brain(dash_duo: DashComposite, geojson_file: str) -> None:
-	"""Upload GeoJSON -> load_cached_geojson seeds stores -> clientside render
-	draws the slice, slice-label updates, and the GeoJSON Save button enables."""
+def test_load_geometry_renders_brain(dash_duo: DashComposite, geometry_file: str) -> None:
+	"""Upload geometry -> load_cached_geometry seeds stores -> clientside render
+	draws the slice, slice-label updates, and the geometry Save button enables."""
 	_start(dash_duo)
 	dash_duo.wait_for_element("#brain-graph", timeout=20)
 
-	_upload(dash_duo, "upload-geojson", geojson_file)
+	_upload(dash_duo, "upload-geometry", geometry_file)
 
 	dash_duo.wait_for_contains_text("#slice-label", "Slice index 1", timeout=20)
 	dash_duo.wait_for_contains_text("#slice-label", "(1/1)", timeout=20)
@@ -188,7 +195,7 @@ def test_load_geojson_renders_brain(dash_duo: DashComposite, geojson_file: str) 
 
 
 def test_load_scores_populates_groups_and_table(
-	dash_duo: DashComposite, geojson_file: str, scores_file: str
+	dash_duo: DashComposite, geometry_file: str, scores_file: str
 ) -> None:
 	"""Upload scores -> load_cached_scores + populate_groups fill the group select
 	(defaulting to 'All (mean)'), the clientside table lists slice regions, and the
@@ -196,7 +203,7 @@ def test_load_scores_populates_groups_and_table(
 	_start(dash_duo)
 	dash_duo.wait_for_element("#brain-graph", timeout=20)
 
-	_load_geojson_and_scores(dash_duo, geojson_file, scores_file)
+	_load_geometry_and_scores(dash_duo, geometry_file, scores_file)
 
 	assert _input(dash_duo, "group-select").get_attribute("value") == "All (mean)"
 	dash_duo.wait_for_contains_text("#results-table", "Caudoputamen", timeout=20)
@@ -215,11 +222,8 @@ def test_score_select_updates_limits(dash_duo: DashComposite) -> None:
 	).click()
 
 	_open(dash_duo, "#color-open-btn", "zmin-input")
-	_wait(
-		dash_duo,
-		lambda: float(cast(str, _input(dash_duo, "zmin-input").get_attribute("value"))) == 0.0,
-	)
-	assert float(cast(str, _input(dash_duo, "zmax-input").get_attribute("value"))) == 1.0
+	_wait(dash_duo, lambda: _number(dash_duo, "zmin-input") == 0.0)
+	assert _number(dash_duo, "zmax-input") == 1.0
 
 
 def test_static_color_toggle_disables_picker(dash_duo: DashComposite) -> None:
@@ -246,13 +250,13 @@ def test_theme_toggle_switches_scheme(dash_duo: DashComposite) -> None:
 
 
 def test_row_selection_and_deselect_all(
-	dash_duo: DashComposite, geojson_file: str, scores_file: str
+	dash_duo: DashComposite, geometry_file: str, scores_file: str
 ) -> None:
 	"""Selecting a table row keeps the brain rendering (render.js gating) and the
 	Deselect-all button (deselect_all_rows) clears every selection."""
 	_start(dash_duo)
 	dash_duo.wait_for_element("#brain-graph", timeout=20)
-	_load_geojson_and_scores(dash_duo, geojson_file, scores_file)
+	_load_geometry_and_scores(dash_duo, geometry_file, scores_file)
 
 	def checkboxes() -> list[WebElement]:
 		return dash_duo.find_elements("#results-table [role=checkbox]")
@@ -266,12 +270,12 @@ def test_row_selection_and_deselect_all(
 	_wait(dash_duo, lambda: not any(_ticked(c) for c in checkboxes()))
 
 
-def test_clear_cache_resets(dash_duo: DashComposite, geojson_file: str, scores_file: str) -> None:
+def test_clear_cache_resets(dash_duo: DashComposite, geometry_file: str, scores_file: str) -> None:
 	"""clear_cache empties the stores, re-disables the Save buttons, and clears the
 	slice label."""
 	_start(dash_duo)
 	dash_duo.wait_for_element("#brain-graph", timeout=20)
-	_load_geojson_and_scores(dash_duo, geojson_file, scores_file)
+	_load_geometry_and_scores(dash_duo, geometry_file, scores_file)
 	_open(dash_duo, "#chip-slices", "save-geo-btn")
 	_wait(dash_duo, lambda: dash_duo.find_element("#save-geo-btn").is_enabled())
 
@@ -287,12 +291,14 @@ def test_clear_cache_resets(dash_duo: DashComposite, geojson_file: str, scores_f
 	dash_duo.wait_for_contains_text("#empty-state", "Load an atlas", timeout=20)
 
 
-def test_downloads_emit_files(dash_duo: DashComposite, geojson_file: str, scores_file: str) -> None:
-	"""download_geojson / download_scores stream files to the browser."""
+def test_downloads_emit_files(
+	dash_duo: DashComposite, geometry_file: str, scores_file: str
+) -> None:
+	"""download_geometry / download_scores stream files to the browser."""
 
 	_start(dash_duo)
 	dash_duo.wait_for_element("#brain-graph", timeout=20)
-	_load_geojson_and_scores(dash_duo, geojson_file, scores_file)
+	_load_geometry_and_scores(dash_duo, geometry_file, scores_file)
 	# Each Save button lives on its own step of the setup modal.
 	_open(dash_duo, "#chip-slices", "save-geo-btn")
 	_wait(dash_duo, lambda: dash_duo.find_element("#save-geo-btn").is_enabled())
@@ -304,15 +310,17 @@ def test_downloads_emit_files(dash_duo: DashComposite, geojson_file: str, scores
 	def downloaded(name: str) -> bool:
 		return os.path.exists(os.path.join(dash_duo.download_path, name))
 
-	_wait(dash_duo, lambda: downloaded("brain_slices.geojson"), timeout=20)
+	_wait(dash_duo, lambda: downloaded("brain_slices.json"), timeout=20)
 	_wait(dash_duo, lambda: downloaded("region_scores.csv"), timeout=20)
 
 
-def test_export_current_slice(dash_duo: DashComposite, geojson_file: str, scores_file: str) -> None:
+def test_export_current_slice(
+	dash_duo: DashComposite, geometry_file: str, scores_file: str
+) -> None:
 	"""export_slice builds the static figure and streams it as a browser download."""
 	_start(dash_duo)
 	dash_duo.wait_for_element("#brain-graph", timeout=20)
-	_load_geojson_and_scores(dash_duo, geojson_file, scores_file)
+	_load_geometry_and_scores(dash_duo, geometry_file, scores_file)
 
 	_open(dash_duo, "#chip-export", "export-btn")
 	dash_duo.find_element("#export-btn").click()
@@ -323,7 +331,7 @@ def test_export_current_slice(dash_duo: DashComposite, geojson_file: str, scores
 
 
 def test_process_data_background(
-	dash_duo: DashComposite, geojson_file: str, quint_dir: str, metadata_csv: str
+	dash_duo: DashComposite, geometry_file: str, quint_dir: str, metadata_csv: str
 ) -> None:
 	"""The background process_data callback runs score_table on real QUINT files
 	(network-free), populating the scores store and the group select via
@@ -332,7 +340,7 @@ def test_process_data_background(
 	dash_duo.wait_for_element("#brain-graph", timeout=20)
 
 	# Slices must exist for the process button gate (toggle_process_btn).
-	_upload(dash_duo, "upload-geojson", geojson_file)
+	_upload(dash_duo, "upload-geometry", geometry_file)
 	dash_duo.wait_for_contains_text("#slice-label", "Slice index 1", timeout=20)
 
 	_open(dash_duo, "#chip-scores", "score-data-dir")

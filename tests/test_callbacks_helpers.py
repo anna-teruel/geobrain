@@ -1,7 +1,7 @@
 """Unit tests for the pure helper functions in geobrain.app.callbacks.
 
 These exercise the module-level helpers (delimiter resolution, column parsing,
-filename building, score-store normalization, GeoJSON serialization, slider
+filename building, score-store normalization, slider
 config) directly, with no Dash app or callback context involved.
 """
 
@@ -12,6 +12,8 @@ import pandas as pd
 import pytest
 
 from geobrain.app import callbacks as cb
+from geobrain.app.callbacks import ScoreStore
+from geobrain.types import SliceMeta
 
 
 # --------------------------------------------------------------------------- #
@@ -91,29 +93,6 @@ def test_parse_cols(text: str | None, expected: str | list[str] | None) -> None:
 
 
 # --------------------------------------------------------------------------- #
-# _slice_filename
-# --------------------------------------------------------------------------- #
-@pytest.mark.parametrize(
-	"orientation, coord, expected",
-	[
-		("coronal", 1.5, "brain_AP_+1.50mm"),
-		("sagittal", -2.0, "brain_ML_-2.00mm"),
-		("horizontal", 0.0, "brain_DV_+0.00mm"),
-	],
-)
-def test_slice_filename_with_coordinate(orientation: str, coord: float, expected: str) -> None:
-	assert cb._slice_filename("brain", orientation, coord, 7) == expected
-
-
-def test_slice_filename_falls_back_to_index_without_orientation() -> None:
-	assert cb._slice_filename("brain", None, 1.5, 7) == "brain_slice7"
-
-
-def test_slice_filename_falls_back_to_index_without_coordinate() -> None:
-	assert cb._slice_filename("brain", "coronal", None, 7) == "brain_slice7"
-
-
-# --------------------------------------------------------------------------- #
 # _scores_to_store
 # --------------------------------------------------------------------------- #
 def test_scores_to_store_dict_input_adds_combined_mean() -> None:
@@ -169,64 +148,20 @@ def test_scores_to_store_single_group_label_no_combined() -> None:
 	assert cb.COMBINED_GROUP_LABEL not in store
 
 
-# --------------------------------------------------------------------------- #
-# _payload_to_geojson
-# --------------------------------------------------------------------------- #
-def _ring_square() -> list[list[float]]:
-	return [[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0], [0.0, 0.0]]
-
-
-def test_payload_to_geojson_single_ring_polygon_with_y_flip() -> None:
-	geometry = {
-		"orientation": "coronal",
-		"dims": {"h": 10.0},
-		"by_slice": {"1": [{"rid": 315, "name": "Isocortex", "rings": [_ring_square()]}]},
-	}
-	slices = [{"slice_index": 1, "coordinate_mm": -2.0}]
-	gj = cb._payload_to_geojson(geometry, slices)
-
-	assert gj["type"] == "FeatureCollection"
-	feat = gj["features"][0]
-	assert feat["geometry"]["type"] == "Polygon"
-	# y is flipped about h=10: y=0 -> 10, y=2 -> 8
-	ys = [pt[1] for pt in feat["geometry"]["coordinates"][0]]
-	assert max(ys) == 10.0 and min(ys) == 8.0
-	props = feat["properties"]
-	assert props["Region ID"] == 315
-	assert props["slice_index"] == 1
-	assert props["coordinate_mm"] == -2.0
-	assert props["orientation"] == "coronal"
-
-
-def test_payload_to_geojson_multiple_rings_multipolygon() -> None:
-	geometry = {
-		"orientation": "coronal",
-		"by_slice": {
-			"1": [{"rid": 315, "name": "Isocortex", "rings": [_ring_square(), _ring_square()]}]
-		},
-	}
-	gj = cb._payload_to_geojson(geometry, None)
-	assert gj["features"][0]["geometry"]["type"] == "MultiPolygon"
-
-
-def test_payload_to_geojson_skips_ringless_region() -> None:
-	geometry = {
-		"orientation": "coronal",
-		"by_slice": {"1": [{"rid": 315, "name": "Isocortex", "rings": []}]},
-	}
-	gj = cb._payload_to_geojson(geometry, None)
-	assert gj["features"] == []
-
-
-def test_payload_to_geojson_no_dims_leaves_y_unflipped() -> None:
-	# Geometry loaded from a y-up GeoJSON has no dims -> no flip applied.
-	geometry = {
-		"orientation": "coronal",
-		"by_slice": {"1": [{"rid": 315, "name": "Isocortex", "rings": [_ring_square()]}]},
-	}
-	gj = cb._payload_to_geojson(geometry, None)
-	ys = [pt[1] for pt in gj["features"][0]["geometry"]["coordinates"][0]]
-	assert max(ys) == 2.0 and min(ys) == 0.0
+def test_scores_to_store_nan_is_none_and_skipped_in_mean() -> None:
+	# NaN isn't valid JSON, so the store must hold None; the combined mean
+	# skips it instead of becoming NaN.
+	df = pd.DataFrame(
+		{
+			"group_label": ["control", "treated"],
+			"Region ID": [315, 315],
+			"Region name": ["Isocortex", "Isocortex"],
+			"relative_abundance_z": [float("nan"), 0.5],
+		}
+	)
+	store = cb._scores_to_store(df)
+	assert store["control"][0]["relative_abundance_z"] is None
+	assert store[cb.COMBINED_GROUP_LABEL][0]["relative_abundance_z"] == pytest.approx(0.5)
 
 
 # --------------------------------------------------------------------------- #
@@ -237,7 +172,7 @@ def test_slider_config_empty() -> None:
 
 
 def test_slider_config_marks_use_coordinate_when_present() -> None:
-	slices = [
+	slices: list[SliceMeta] = [
 		{"slice_index": 0, "coordinate_mm": -2.0},
 		{"slice_index": 1, "coordinate_mm": 0.0},
 		{"slice_index": 2, "coordinate_mm": 2.0},
@@ -248,7 +183,7 @@ def test_slider_config_marks_use_coordinate_when_present() -> None:
 
 
 def test_slider_config_marks_fall_back_to_index_without_coordinate() -> None:
-	slices = [{"slice_index": 10, "coordinate_mm": None}]
+	slices: list[SliceMeta] = [{"slice_index": 10, "coordinate_mm": None}]
 	_, _, _, marks = cb._slider_config(slices)
 	assert marks == {0: "10"}
 
@@ -256,7 +191,7 @@ def test_slider_config_marks_fall_back_to_index_without_coordinate() -> None:
 # --------------------------------------------------------------------------- #
 # side by side: _records_for / _data_range
 # --------------------------------------------------------------------------- #
-_SBS_SCORES = {
+_SBS_SCORES: ScoreStore = {
 	"All (mean)": [{"Region ID": 1, "density": 5.0}],
 	"A": [{"Region ID": 1, "density": 1.0}],
 	"B": [{"Region ID": 1, "density": 3.0}],

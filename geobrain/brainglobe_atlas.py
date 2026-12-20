@@ -162,7 +162,7 @@ class BrainGlobeAtlas:
 
 	The annotation volume uses BrainGlobe's standard axis order
 	(ATLAS_ORIENTATION, "asr": axis 0 = AP, axis 1 = DV, axis 2 = LR), which
-	is what get_slice_view and app.figure._screen_xy index by.
+	is what get_slice_view indexes by.
 
 	Args:
 	    atlas_name: Name of a BrainGlobe atlas, e.g. "allen_mouse_25um" or
@@ -213,7 +213,7 @@ class BrainGlobeAtlas:
 		`structure_df` schema.
 
 		IDs are plain Python ints and the root's parent is None (not NaN),
-		so the values serialize cleanly into GeoJSON properties.
+		so the values serialize cleanly into JSON.
 
 		The parent ID is taken from structure_id_path rather than
 		parent_structure_id: brainglobe_atlasapi up to 3.0.2 reads the latter
