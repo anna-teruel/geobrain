@@ -8,26 +8,54 @@ import subprocess
 import sys
 import uuid
 import zipfile
+from collections.abc import Callable
+from typing import Any
 
 import dash_mantine_components as dmc
 import numpy as np
 import pandas as pd
-from dash import ClientsideFunction, Input, Output, State, dcc, no_update, set_props
+import plotly.graph_objects as go
+from dash import (
+	ClientsideFunction,
+	Dash,
+	Input,
+	NoUpdate,
+	Output,
+	State,
+	dcc,
+	no_update,
+	set_props,
+)
+from dash.development.base_component import Component
 from pydantic import ValidationError
 
 import geobrain
 from geobrain.app import cache, figure
-from geobrain.brainglobe_atlas import download_progress
 from geobrain.app.layout import (
 	BREGMA_DEFAULT_RANGE,
 	DEFAULT_ATLAS,
 	DEFAULT_ATLAS_NAME,
 	OUTLINE_PRESETS,
 	REL_REFERENCES,
+	SelectOption,
 	atlas_options,
 	pick_option,
 	resolution_options,
 )
+from geobrain.brainglobe_atlas import download_progress
+from geobrain.types import Orientation, ScoreName, ScoreRecord
+
+# Browser-side score store: {group label: records}.
+type ScoreStore = dict[str, list[ScoreRecord]]
+# One group's records, or {group: records} when the groups are drawn side by side.
+type GroupRecords = list[ScoreRecord] | ScoreStore
+# Inline status text: plain or colored by _status.
+type Status = str | Component
+# A background callback's ``set_progress``: one value per progress Output.
+type SetProgress = Callable[[tuple[object, ...]], None]
+# Slice slider (min, max, value, marks).
+# Plain alias, not a `type` statement: it is star-unpacked in an annotation, and 3.12/3.13 evaluate annotations eagerly.
+SliderConfig = tuple[int, int, int, dict[int, str]]
 
 # Toast levels -> (Mantine color used for the border + icon box, default title,
 # icon glyph). Dual-coded (color *and* glyph) so the level reads without relying
@@ -72,7 +100,7 @@ def _notify(
 	)
 
 
-def _status(message: str, color: str):
+def _status(message: str, color: str) -> dmc.Text:
 	"""Inline status text colored by outcome (green=done, red=failed).
 
 	Returned as a status component's ``children`` so completion/failure recolors
@@ -92,7 +120,7 @@ def _df_records(df: pd.DataFrame) -> list[dict]:
 	return clean.to_dict("records")
 
 
-def _is_nan(v) -> bool:
+def _is_nan(v: object) -> bool:
 	return isinstance(v, float) and math.isnan(v)
 
 
@@ -121,7 +149,7 @@ def _payload_to_geojson(geometry: dict, slices: list[dict] | None) -> dict:
 	dims = geometry.get("dims")
 	flip_h = float(dims["h"]) if dims and dims.get("h") else None
 
-	def _ring(ring):
+	def _ring(ring: list[list[float]]) -> list[list[float]]:
 		if flip_h is None:
 			return [[x, y] for x, y in ring]
 		return [[x, flip_h - y] for x, y in ring]
@@ -160,7 +188,7 @@ COMBINED_GROUP_LABEL = "All (mean)"
 SIDE_BY_SIDE_LABEL = "Side by side"
 
 
-def _records_for(scores, group):
+def _records_for(scores: ScoreStore | None, group: str | None) -> GroupRecords:
 	"""Score records behind a group-select choice: one group's records (falling
 	back to the first group, like ``pickRecords`` in render.js), or
 	``{group: records}`` for every real group when side by side is picked."""
@@ -183,7 +211,7 @@ def _combine_groups_mean(groups: dict[str, pd.DataFrame]) -> pd.DataFrame:
 	return mean_df
 
 
-def _scores_to_store(result) -> dict:
+def _scores_to_store(result: pd.DataFrame | dict[str, pd.DataFrame]) -> dict:
 	"""Normalize score_table / loaded-CSV output to ``{group_label: records}``.
 
 	Grouping is always applied: the store holds one entry per group, plus a
@@ -231,11 +259,11 @@ def _resolve_sep(value: str | None, data_dir: str) -> str:
 	except OSError:
 		return ";"
 	counts = {";": header.count(";"), ",": header.count(","), "\t": header.count("\t")}
-	best = max(counts, key=counts.get)
+	best = max(counts, key=counts.__getitem__)
 	return best if counts[best] > 0 else ";"
 
 
-def _parse_cols(text: str | None):
+def _parse_cols(text: str | None) -> str | list[str] | None:
 	if not text:
 		return None
 	cols = [c.strip() for c in str(text).split(",") if c.strip()]
@@ -244,7 +272,7 @@ def _parse_cols(text: str | None):
 	return cols[0] if len(cols) == 1 else cols
 
 
-def _slider_config(slices: list[dict]):
+def _slider_config(slices: list[dict]) -> SliderConfig:
 	"""Return (min, max, value, marks) for the slice slider given slice metadata."""
 	n = len(slices)
 	if n == 0:
@@ -260,7 +288,9 @@ def _slider_config(slices: list[dict]):
 _ORIENTATION_AXIS = {"coronal": "AP", "sagittal": "ML", "horizontal": "DV"}
 
 
-def _slice_filename(name: str, orientation: str | None, coordinate_mm, slice_index: int) -> str:
+def _slice_filename(
+	name: str, orientation: str | None, coordinate_mm: float | None, slice_index: int
+) -> str:
 	"""Build a per-slice export filename embedding the slice coordinate.
 
 	Uses the axis implied by the slicing orientation (coronal->AP, sagittal->ML,
@@ -273,7 +303,7 @@ def _slice_filename(name: str, orientation: str | None, coordinate_mm, slice_ind
 	return f"{name}_slice{slice_index}"
 
 
-def _figure_bytes(fig, ext: str, include_plotlyjs=True) -> bytes:
+def _figure_bytes(fig: go.Figure, ext: str, include_plotlyjs: bool | str = True) -> bytes:
 	"""Render a figure to the bytes of an ``ext`` file (html, or a kaleido image)."""
 	if ext == "html":
 		return fig.to_html(include_plotlyjs=include_plotlyjs).encode()
@@ -347,7 +377,9 @@ def _native_path_dialog(directory: bool) -> str | None:
 	return result.stdout.strip() or None
 
 
-def _data_range(scores, group, score):
+def _data_range(
+	scores: ScoreStore | None, group: str | None, score: ScoreName
+) -> tuple[float | None, float | None]:
 	"""Min/max of a score's values across the selected group's records.
 
 	Used to seed blank axis limits (e.g. ``density``) with the real data spread,
@@ -379,7 +411,9 @@ def _data_range(scores, group, score):
 	return round(lo, 3), round(hi, 3)
 
 
-def _selected_flat(selected_ids, static_color, use_flat):
+def _selected_flat(
+	selected_ids: list[int] | None, static_color: str | None, use_flat: bool | None
+) -> tuple[set[int], str | None]:
 	"""Resolve the export gating from the live controls: the set of selected
 	region ids and the flat color (``None`` when the flat toggle is off, so the
 	colormap is used)."""
@@ -388,7 +422,7 @@ def _selected_flat(selected_ids, static_color, use_flat):
 	return selected, flat
 
 
-def _browse_path(directory: bool):
+def _browse_path(directory: bool) -> str | NoUpdate:
 	"""Open the native picker for a Browse button, toasting on a real failure.
 
 	Returns the chosen path, or ``no_update`` when the dialog was cancelled (no
@@ -402,13 +436,13 @@ def _browse_path(directory: bool):
 	return path or no_update
 
 
-def register_callbacks(app) -> None:
+def register_callbacks(app: Dash) -> None:
 	@app.callback(
 		Output("score-data-dir", "value"),
 		Input("browse-data-dir-btn", "n_clicks"),
 		prevent_initial_call=True,
 	)
-	def browse_data_dir(n_clicks):
+	def browse_data_dir(n_clicks: int | None) -> str | NoUpdate:
 		return _browse_path(directory=True)
 
 	@app.callback(
@@ -416,7 +450,7 @@ def register_callbacks(app) -> None:
 		Input("browse-metadata-btn", "n_clicks"),
 		prevent_initial_call=True,
 	)
-	def browse_metadata(n_clicks):
+	def browse_metadata(n_clicks: int | None) -> str | NoUpdate:
 		return _browse_path(directory=False)
 
 	@app.callback(
@@ -425,7 +459,7 @@ def register_callbacks(app) -> None:
 		Input("species-select", "value"),
 		prevent_initial_call=True,
 	)
-	def update_atlas_options(species):
+	def update_atlas_options(species: str | None) -> tuple[list[SelectOption], str | None]:
 		options = atlas_options(geobrain.list_available_atlases(), species)
 		return options, pick_option(options, DEFAULT_ATLAS)
 
@@ -435,7 +469,7 @@ def register_callbacks(app) -> None:
 		Input("atlas-select", "value"),
 		prevent_initial_call=True,
 	)
-	def update_resolution_options(atlas):
+	def update_resolution_options(atlas: str | None) -> tuple[list[SelectOption], str | None]:
 		options = resolution_options(geobrain.list_available_atlases(), atlas)
 		return options, pick_option(options, DEFAULT_ATLAS_NAME)
 
@@ -461,14 +495,19 @@ def register_callbacks(app) -> None:
 		],
 		prevent_initial_call=True,
 	)
-	def load_raw(set_progress, n_clicks, atlas_name, old_session_id):
+	def load_raw(
+		set_progress: SetProgress,
+		n_clicks: int | None,
+		atlas_name: str | None,
+		old_session_id: str | None,
+	) -> tuple[str | NoUpdate, Status | NoUpdate, bool | NoUpdate]:
 		if not atlas_name:
 			_notify("Pick an atlas and resolution first.", "warning")
 			return no_update, no_update, no_update
 
 		last_pct = None
 
-		def _downloading(done, total):
+		def _downloading(done: int, total: int) -> None:
 			# One update per percent: big atlases come as thousands of chunk files.
 			nonlocal last_pct
 			pct = int(100 * done / total) if total else 0
@@ -520,7 +559,9 @@ def register_callbacks(app) -> None:
 		Input("orientation-select", "value"),
 		prevent_initial_call=True,
 	)
-	def update_slice_range_inputs(session_id, orientation):
+	def update_slice_range_inputs(
+		session_id: str | None, orientation: Orientation
+	) -> tuple[str, str, str, float | NoUpdate, float | NoUpdate, float | NoUpdate]:
 		shape = cache.get(session_id, "shape")
 		species = cache.get(session_id, "coord_species", "none")
 		if shape is None:
@@ -567,18 +608,18 @@ def register_callbacks(app) -> None:
 		prevent_initial_call=True,
 	)
 	def build_geo(
-		set_progress,
-		n_clicks,
-		session_id,
-		orientation,
-		start_mm,
-		end_mm,
-		step_mm,
-		outline_preset,
-	):
+		set_progress: SetProgress,
+		n_clicks: int | None,
+		session_id: str | None,
+		orientation: Orientation,
+		start_mm: float | None,
+		end_mm: float | None,
+		step_mm: float | None,
+		outline_preset: str,
+	) -> tuple[dict[str, Any], list[dict[str, Any]], *SliderConfig] | tuple[NoUpdate, ...]:
 		volume = cache.get(session_id, "volume")
 		structure_df = cache.get(session_id, "structure_df")
-		if volume is None or structure_df is None:
+		if session_id is None or volume is None or structure_df is None:
 			set_progress((0, "Load raw data first (step 1)."))
 			_notify("Load the atlas first (step 1).", "warning")
 			return no_update, no_update, no_update, no_update, no_update, no_update
@@ -591,6 +632,8 @@ def register_callbacks(app) -> None:
 		species = cache.get(session_id, "coord_species", "none")
 		step = float(step_mm) if step_mm else None
 		try:
+			if start_mm is None or end_mm is None:
+				raise ValueError("enter a start and an end")
 			if geobrain.has_bregma(species):
 				indices = geobrain.range_mm_to_slice_indices(
 					start_mm=float(start_mm),
@@ -623,7 +666,7 @@ def register_callbacks(app) -> None:
 			_notify("That start/end/step range produced no slices.", "warning")
 			return no_update, no_update, no_update, no_update, no_update, no_update
 
-		def _report(i, total, idx):
+		def _report(i: int, total: int, idx: int) -> None:
 			set_progress((int(100 * i / total), f"Slice {i}/{total} (index {idx})"))
 
 		try:
@@ -666,17 +709,17 @@ def register_callbacks(app) -> None:
 		prevent_initial_call=True,
 	)
 	def process_data(
-		set_progress,
-		n_clicks,
-		data_dir,
-		sep,
-		metadata_path,
-		metadata_sep,
-		animal_col,
-		group_col,
-		rel_ref,
-		ref_group,
-	):
+		set_progress: SetProgress,
+		n_clicks: int | None,
+		data_dir: str | None,
+		sep: str | None,
+		metadata_path: str | None,
+		metadata_sep: str | None,
+		animal_col: str | None,
+		group_col: str | None,
+		rel_ref: str | None,
+		ref_group: str | None,
+	) -> ScoreStore | NoUpdate:
 		if not data_dir or not os.path.isdir(data_dir):
 			set_progress((0, "Provide a valid QUINT data folder."))
 			_notify("Provide a valid QUINT data folder.", "warning")
@@ -718,7 +761,9 @@ def register_callbacks(app) -> None:
 		Input("score-data-dir", "value"),
 		Input("metadata-path", "value"),
 	)
-	def toggle_process_btn(slices, data_dir, metadata_path):
+	def toggle_process_btn(
+		slices: list[dict[str, Any]] | None, data_dir: str | None, metadata_path: str | None
+	) -> bool:
 		"""Enable 'Compute scores' only once slices exist, a valid data folder is
 		given, and the (required) metadata CSV exists.
 
@@ -736,7 +781,7 @@ def register_callbacks(app) -> None:
 		Output("save-geo-btn", "disabled"),
 		Input("slices-store", "data"),
 	)
-	def toggle_save_geo(slices):
+	def toggle_save_geo(slices: list[dict[str, Any]] | None) -> bool:
 		"""Enable the GeoJSON 'Save' button only once geometry exists."""
 		return not bool(slices)
 
@@ -744,7 +789,7 @@ def register_callbacks(app) -> None:
 		Output("save-scores-btn", "disabled"),
 		Input("scores-store", "data"),
 	)
-	def toggle_save_scores(scores):
+	def toggle_save_scores(scores: ScoreStore | None) -> bool:
 		"""Enable the scores 'Save' button only once scores have been computed."""
 		return not bool(scores)
 
@@ -755,7 +800,9 @@ def register_callbacks(app) -> None:
 		State("slices-store", "data"),
 		prevent_initial_call=True,
 	)
-	def download_geojson(n_clicks, geometry, slices):
+	def download_geojson(
+		n_clicks: int | None, geometry: dict[str, Any] | None, slices: list[dict[str, Any]] | None
+	) -> dict[str, object] | NoUpdate:
 		"""Serialize the current geometry to GeoJSON and stream it as a download.
 
 		Returning a ``dcc.Download`` payload triggers the browser's file download,
@@ -772,7 +819,9 @@ def register_callbacks(app) -> None:
 		State("scores-store", "data"),
 		prevent_initial_call=True,
 	)
-	def download_scores(n_clicks, scores):
+	def download_scores(
+		n_clicks: int | None, scores: ScoreStore | None
+	) -> dict[str, object] | NoUpdate:
 		"""Serialize the computed scores to CSV and stream them as a download.
 
 		Multiple groups are concatenated into one file with a ``group_label``
@@ -805,7 +854,9 @@ def register_callbacks(app) -> None:
 		State("session-store", "data"),
 		prevent_initial_call=True,
 	)
-	def load_cached_geojson(contents, filename, session_id):
+	def load_cached_geojson(
+		contents: str | None, filename: str | None, session_id: str | None
+	) -> tuple[object, ...]:
 		if not contents:
 			return (no_update,) * 6 + ("Choose a GeoJSON file to load.", no_update)
 		try:
@@ -842,7 +893,9 @@ def register_callbacks(app) -> None:
 		State("upload-scores", "filename"),
 		prevent_initial_call=True,
 	)
-	def load_cached_scores(contents, filename):
+	def load_cached_scores(
+		contents: str | None, filename: str | None
+	) -> tuple[ScoreStore | NoUpdate, Status]:
 		if not contents:
 			return no_update, "Choose a scores CSV to load."
 		try:
@@ -865,7 +918,7 @@ def register_callbacks(app) -> None:
 		Input("scores-store", "data"),
 		prevent_initial_call=True,
 	)
-	def populate_groups(scores):
+	def populate_groups(scores: ScoreStore | None) -> tuple[list[SelectOption], str | None]:
 		if not scores:
 			return [], None
 		keys = list(scores.keys())
@@ -883,7 +936,9 @@ def register_callbacks(app) -> None:
 		State("group-select", "value"),
 		prevent_initial_call=True,
 	)
-	def default_limits(score, scores, group):
+	def default_limits(
+		score: ScoreName, scores: ScoreStore | None, group: str | None
+	) -> tuple[float | None, float | None]:
 		"""Seed the axis limits when the score changes.
 
 		Scores with a fixed default range use it; scores without one (density)
@@ -902,14 +957,14 @@ def register_callbacks(app) -> None:
 		Output("colorscale-stops-store", "data"),
 		Input("colorscale-select", "value"),
 	)
-	def resolve_stops(name):
+	def resolve_stops(name: str | None) -> list[list[Any]]:
 		return figure.resolve_colorscale(name)
 
 	@app.callback(
 		Output("static-color", "disabled"),
 		Input("static-color-toggle", "checked"),
 	)
-	def toggle_static_color_enabled(use_flat):
+	def toggle_static_color_enabled(use_flat: bool | None) -> bool:
 		"""Disable the flat-color picker when flat coloring is switched off."""
 		return not use_flat
 
@@ -944,7 +999,7 @@ def register_callbacks(app) -> None:
 		State("session-store", "data"),
 		prevent_initial_call=True,
 	)
-	def clear_cache(n_clicks, session_id):
+	def clear_cache(n_clicks: int | None, session_id: str | None) -> tuple[object, ...]:
 		"""Drop the session's cached data from disk and reset the in-browser stores,
 		buttons, progress bars, and text inputs so the app returns to a clean slate."""
 		cache.clear(session_id)
@@ -982,7 +1037,7 @@ def register_callbacks(app) -> None:
 		Output("mantine-provider", "forceColorScheme"),
 		Input("color-scheme-toggle", "checked"),
 	)
-	def set_color_scheme(dark):
+	def set_color_scheme(dark: bool | None) -> str:
 		"""Switch the whole app between light and dark Mantine schemes."""
 		return "dark" if dark else "light"
 
@@ -990,7 +1045,7 @@ def register_callbacks(app) -> None:
 		Output("atlas-name-store", "data"),
 		Input("session-store", "data"),
 	)
-	def atlas_name(session_id):
+	def atlas_name(session_id: str | None) -> str | None:
 		"""Name of the session's loaded atlas for the pipeline status (None when the
 		session has no atlas, e.g. it was started from a saved GeoJSON)."""
 		return cache.get(session_id, "atlas_name")
@@ -1016,22 +1071,22 @@ def register_callbacks(app) -> None:
 		prevent_initial_call=True,
 	)
 	def export_slice(
-		n_clicks,
-		session_id,
-		scores,
-		slices,
-		slider_val,
-		score,
-		group,
-		colorscale,
-		zmin,
-		zmax,
-		name,
-		fmt,
-		selected_ids,
-		static_color,
-		use_flat,
-	):
+		n_clicks: int | None,
+		session_id: str | None,
+		scores: ScoreStore | None,
+		slices: list[dict[str, Any]] | None,
+		slider_val: int,
+		score: ScoreName,
+		group: str | None,
+		colorscale: str,
+		zmin: float | None,
+		zmax: float | None,
+		name: str | None,
+		fmt: str | None,
+		selected_ids: list[int] | None,
+		static_color: str | None,
+		use_flat: bool | None,
+	) -> tuple[Status, dict[str, object] | NoUpdate]:
 		geometry = cache.get(session_id, "geometry")
 		if geometry is None:
 			_notify("Build or load slices first.", "warning")
@@ -1102,22 +1157,22 @@ def register_callbacks(app) -> None:
 		prevent_initial_call=True,
 	)
 	def export_publication(
-		n_clicks,
-		session_id,
-		scores,
-		slices,
-		score,
-		colorscale,
-		zmin,
-		zmax,
-		name,
-		fmt,
-		selected_ids,
-		static_color,
-		use_flat,
-		lo,
-		hi,
-	):
+		n_clicks: int | None,
+		session_id: str | None,
+		scores: ScoreStore | None,
+		slices: list[dict[str, Any]] | None,
+		score: ScoreName,
+		colorscale: str,
+		zmin: float | None,
+		zmax: float | None,
+		name: str | None,
+		fmt: str | None,
+		selected_ids: list[int] | None,
+		static_color: str | None,
+		use_flat: bool | None,
+		lo: float | None,
+		hi: float | None,
+	) -> tuple[Status, dict[str, object] | NoUpdate]:
 		geometry = cache.get(session_id, "geometry")
 		if geometry is None or not slices:
 			_notify("Build or load slices first.", "warning")
@@ -1183,22 +1238,22 @@ def register_callbacks(app) -> None:
 		prevent_initial_call=True,
 	)
 	def export_all_slices(
-		set_progress,
-		n_clicks,
-		session_id,
-		scores,
-		slices,
-		score,
-		group,
-		colorscale,
-		zmin,
-		zmax,
-		name,
-		fmt,
-		selected_ids,
-		static_color,
-		use_flat,
-	):
+		set_progress: SetProgress,
+		n_clicks: int | None,
+		session_id: str | None,
+		scores: ScoreStore | None,
+		slices: list[dict[str, Any]] | None,
+		score: ScoreName,
+		group: str | None,
+		colorscale: str,
+		zmin: float | None,
+		zmax: float | None,
+		name: str | None,
+		fmt: str | None,
+		selected_ids: list[int] | None,
+		static_color: str | None,
+		use_flat: bool | None,
+	) -> tuple[Status, dict[str, object] | NoUpdate]:
 		geometry = cache.get(session_id, "geometry")
 		if geometry is None:
 			_notify("Build or load slices first.", "warning")
@@ -1239,7 +1294,9 @@ def register_callbacks(app) -> None:
 						name or "brain_slice", orientation, meta.get("coordinate_mm"), slice_index
 					)
 					# Embedded plotly.js is ~5 MB per file; the zip would not fit in a browser download.
-					zf.writestr(f"{filename}.{ext}", _figure_bytes(fig, ext, include_plotlyjs="cdn"))
+					zf.writestr(
+						f"{filename}.{ext}", _figure_bytes(fig, ext, include_plotlyjs="cdn")
+					)
 		except Exception as exc:  # missing kaleido, etc.
 			set_progress((0, _status(f"Export failed: {exc}", "red")))
 			_notify(f"Export failed: {exc}", "error")

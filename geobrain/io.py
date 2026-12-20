@@ -32,14 +32,12 @@ def load_atlas(
 	on first use and read from there afterwards.
 
 	Args:
-	    atlas_name : str, default="allen_mouse_25um"
-	        Any BrainGlobe atlas name (see `brainglobe list`), e.g. the
+	    atlas_name: Any BrainGlobe atlas name (see `brainglobe list`), e.g. the
 	        Allen mouse atlases allen_mouse_{10,25,50,100}um.
 
 	Returns:
-	    BrainGlobeAtlas
-	        Atlas exposing annotation, structure_df, voxel_size_um and
-	        species for build_geojson().
+	    Atlas exposing annotation, structure_df, voxel_size_um and
+	    species for build_geojson().
 
 	Examples:
 	    >>> atlas = load_atlas("allen_mouse_25um")
@@ -62,12 +60,10 @@ def load_score(
 	Load a region-level score table.
 
 	Args:
-	    score_csv : str
-	        Path to a score table file.
+	    score_csv: Path to a score table file.
 
 	Returns:
-	    pd.DataFrame
-	        Score dataframe containing all saved score columns.
+	    Score dataframe containing all saved score columns.
 	"""
 	score_df = pd.read_csv(score_csv)
 	return score_df
@@ -80,12 +76,10 @@ def load_geojson(
 	Load a slice GeoJSON file.
 
 	Args:
-	    geojson_path : str
-	        Path to a slice GeoJSON file.
+	    geojson_path: Path to a slice GeoJSON file.
 
 	Returns:
-	    dict
-	        GeoJSON FeatureCollection.
+	    GeoJSON FeatureCollection.
 	"""
 	with open(geojson_path, "r", encoding="utf-8") as f:
 		return json.load(f)
@@ -104,18 +98,13 @@ def save_figure(
 	and Plotly's image export backend (kaleido).
 
 	Args:
-	    fig : go.Figure
-	        Plotly figure to save.
-	    out_dir : str
-	        Output directory.
-	    filename : str, default="figure"
-	        Figure filename without extension.
-	    extension : {"svg", "pdf", "png", "jpg", "html"}, default="svg"
-	        Output file format.
+	    fig: Plotly figure to save.
+	    out_dir: Output directory.
+	    filename: Figure filename without extension.
+	    extension: Output file format: "svg", "pdf", "png", "jpg" or "html".
 
 	Returns:
-	    str
-	        Absolute path to saved file.
+	    Absolute path to saved file.
 	"""
 	os.makedirs(out_dir, exist_ok=True)
 
@@ -172,25 +161,20 @@ def from_table(
 	Columns that are not part of the quantification table are dropped.
 
 	Args:
-	    df : pd.DataFrame
-	        Table read by a loader.
-	    area_unit : {"mm2", "mm3", "px2"}
-	        Unit of the region area: mm2 for 2D sections, mm3 for 3D volumes,
+	    df: Table read by a loader.
+	    area_unit: Unit of the region area: mm2 for 2D sections, mm3 for 3D volumes,
 	        px2 when no pixel size is known.
-	    column_map : dict[str, str] | None, default=None
-	        Maps quantification table columns to the names used in df, e.g.
+	    column_map: Maps quantification table columns to the names used in df, e.g.
 	        ``{"objects": "Object count"}``. Columns that already have the
 	        right name don't need an entry. The optional 'hemisphere' column
 	        can be mapped too.
 
 	Returns:
-	    pd.DataFrame
-	        Columns: animal, Region ID, Region name, [hemisphere], objects,
-	        region_area, area_unit.
+	    Columns: animal, Region ID, Region name, [hemisphere], objects,
+	    region_area, area_unit.
 
 	Raises:
-	    ValueError
-	        If area_unit is unknown, a column is missing or contains invalid
+	    ValueError: If area_unit is unknown, a column is missing or contains invalid
 	        values.
 
 	Example:
@@ -248,12 +232,10 @@ def validate_quantification(df: pd.DataFrame) -> None:
 	the loader didn't use from_table().
 
 	Args:
-	    df : pd.DataFrame
-	        Table to check.
+	    df: Table to check.
 
 	Raises:
-	    ValueError
-	        If a required column is missing; Region ID is not int;
+	    ValueError: If a required column is missing; Region ID is not int;
 	        objects or region_area is not int or float; animal, Region ID, Region
 	        name or objects has missing values; objects or region_area is
 	        negative; area_unit is not one single known unit; hemisphere is
@@ -390,7 +372,9 @@ def _to_int(values: pd.Series, column: str) -> pd.Series:
 _LOADERS: dict[str, Callable[..., pd.DataFrame]] = {}
 
 
-def register_loader(name: str):
+def register_loader(
+	name: str,
+) -> Callable[[Callable[..., pd.DataFrame]], Callable[..., pd.DataFrame]]:
 	"""
 	Register a loader under a source software name.
 
@@ -398,13 +382,11 @@ def register_loader(name: str):
 	keyword arguments, and returns a table built with from_table().
 
 	Args:
-	    name : str
-	        Name used in load_quantification(source_software=...), e.g.
+	    name: Name used in load_quantification(source_software=...), e.g.
 	        "QUINT".
 
 	Raises:
-	    ValueError
-	        If a loader is already registered under name.
+	    ValueError: If a loader is already registered under name.
 	"""
 
 	def decorator(loader: Callable[..., pd.DataFrame]) -> Callable[..., pd.DataFrame]:
@@ -421,25 +403,21 @@ def get_supported_source_software() -> list[str]:
 	return sorted(_LOADERS)
 
 
-def load_quantification(path: str, source_software: str, **kwargs) -> pd.DataFrame:
+def load_quantification(path: str, source_software: str, **kwargs: object) -> pd.DataFrame:
 	"""
 	Load quantification data with the loader registered for source_software.
 
 	Args:
-	    path : str
-	        File or folder to load, as expected by that loader.
-	    source_software : str
-	        Name of a registered loader; see get_supported_source_software().
+	    path: File or folder to load, as expected by that loader.
+	    source_software: Name of a registered loader; see get_supported_source_software().
 	    **kwargs
 	        Passed on to the loader.
 
 	Returns:
-	    pd.DataFrame
-	        The quantification table (see from_table()).
+	    The quantification table (see from_table()).
 
 	Raises:
-	    ValueError
-	        If no loader is registered for source_software, or the loader's
+	    ValueError: If no loader is registered for source_software, or the loader's
 	        output fails validate_quantification().
 	"""
 	if source_software not in _LOADERS:

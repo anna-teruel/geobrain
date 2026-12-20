@@ -2,8 +2,11 @@
 
 import copy
 import json
+from collections.abc import Sequence
+from pathlib import Path
 
 import numpy as np
+import pandas as pd
 import pytest
 from shapely.geometry import MultiPolygon, Polygon
 
@@ -15,30 +18,31 @@ from geobrain.build_geoJSON import (
 	mask_to_polygon,
 	save_geojson,
 )
+from geobrain.types import PolygonMode
 
 
-def _flat_coords(geometry_coordinates):
+def _flat_coords(geometry_coordinates: Sequence[Sequence[Sequence[Sequence[float]]]]) -> np.ndarray:
 	return np.array([pt for poly in geometry_coordinates for ring in poly for pt in ring])
 
 
-def test_get_slice_view_per_orientation():
+def test_get_slice_view_per_orientation() -> None:
 	vol = np.arange(2 * 3 * 4).reshape(2, 3, 4)
 	assert np.array_equal(get_slice_view(vol, 1, "coronal"), vol[1, :, :])
 	assert np.array_equal(get_slice_view(vol, 2, "sagittal"), vol[:, :, 2])
 	assert np.array_equal(get_slice_view(vol, 0, "horizontal"), vol[:, 0, :])
 
 
-def test_get_slice_view_unknown_orientation():
+def test_get_slice_view_unknown_orientation() -> None:
 	with pytest.raises(ValueError):
-		get_slice_view(np.zeros((2, 2, 2)), 0, "oblique")
+		get_slice_view(np.zeros((2, 2, 2)), 0, "oblique")  # ty: ignore[invalid-argument-type] - on purpose
 
 
-def _square(side, offset=0.0):
+def _square(side: float, offset: float = 0.0) -> Polygon:
 	o = offset
 	return Polygon([(o, o), (o + side, o), (o + side, o + side), (o, o + side)])
 
 
-def test_clean_polygons_drops_small_components():
+def test_clean_polygons_drops_small_components() -> None:
 	big = _square(10)  # area 100
 	tiny = _square(1, offset=20)  # area 1, well separated
 	result = clean_polygons_geometry([big, tiny], min_area_px=5.0, simplify_px=0.0)
@@ -48,7 +52,7 @@ def test_clean_polygons_drops_small_components():
 	assert result.area == pytest.approx(100.0, rel=1e-6)
 
 
-def test_clean_polygons_repairs_invalid_geometry():
+def test_clean_polygons_repairs_invalid_geometry() -> None:
 	# Self-intersecting "bow-tie" is invalid; buffer(0) should repair it.
 	bowtie = Polygon([(0, 0), (4, 4), (4, 0), (0, 4)])
 	assert not bowtie.is_valid
@@ -57,12 +61,12 @@ def test_clean_polygons_repairs_invalid_geometry():
 	assert result.is_valid
 
 
-def test_clean_polygons_empty_input_returns_none():
+def test_clean_polygons_empty_input_returns_none() -> None:
 	assert clean_polygons_geometry([], min_area_px=1.0, simplify_px=0.0) is None
 
 
 @pytest.mark.parametrize("mode", ["raster", "contour"])
-def test_mask_to_polygon_solid_block(mode):
+def test_mask_to_polygon_solid_block(mode: PolygonMode) -> None:
 	mask = np.zeros((20, 20), dtype=bool)
 	mask[3:17, 3:17] = True
 	geom = mask_to_polygon(mask, min_area_px=5.0, simplify_px=0.5, polygon_mode=mode)
@@ -70,18 +74,20 @@ def test_mask_to_polygon_solid_block(mode):
 	assert geom.area > 0
 
 
-def test_mask_to_polygon_empty_mask_returns_none():
+def test_mask_to_polygon_empty_mask_returns_none() -> None:
 	mask = np.zeros((10, 10), dtype=bool)
 	assert mask_to_polygon(mask, min_area_px=5.0, simplify_px=0.5) is None
 
 
-def test_mask_to_polygon_unknown_mode():
+def test_mask_to_polygon_unknown_mode() -> None:
 	mask = np.ones((10, 10), dtype=bool)
 	with pytest.raises(ValueError):
-		mask_to_polygon(mask, min_area_px=5.0, simplify_px=0.5, polygon_mode="bogus")
+		mask_to_polygon(mask, min_area_px=5.0, simplify_px=0.5, polygon_mode="bogus")  # ty: ignore[invalid-argument-type] - on purpose
 
 
-def test_build_geojson_integration(synthetic_volume, structure_df):
+def test_build_geojson_integration(
+	synthetic_volume: np.ndarray, structure_df: pd.DataFrame
+) -> None:
 	geojson = build_geojson(
 		volume=synthetic_volume,
 		structure_df=structure_df,
@@ -117,7 +123,9 @@ def test_build_geojson_integration(synthetic_volume, structure_df):
 	assert coords[:, 1].max() <= 10.0 + 1e-6
 
 
-def test_build_geojson_requires_exactly_one_selection(synthetic_volume, structure_df):
+def test_build_geojson_requires_exactly_one_selection(
+	synthetic_volume: np.ndarray, structure_df: pd.DataFrame
+) -> None:
 	# Both slice_indices and coords_mm -> error.
 	with pytest.raises(ValueError):
 		build_geojson(
@@ -136,7 +144,9 @@ def test_build_geojson_requires_exactly_one_selection(synthetic_volume, structur
 		)
 
 
-def test_save_geojson_preserves_built_coordinates(tmp_path, synthetic_volume, structure_df):
+def test_save_geojson_preserves_built_coordinates(
+	tmp_path: Path, synthetic_volume: np.ndarray, structure_df: pd.DataFrame
+) -> None:
 	# build_geojson already scales pixel coords into lon/lat space. Saving must
 	# persist that geometry verbatim, not scale (and y-flip) it a second time.
 	geojson = build_geojson(
@@ -161,7 +171,7 @@ def test_save_geojson_preserves_built_coordinates(tmp_path, synthetic_volume, st
 	assert _flat_coords(after) == pytest.approx(_flat_coords(before))
 
 
-def test_scale_cartesian_to_lonlat_maps_bounds():
+def test_scale_cartesian_to_lonlat_maps_bounds() -> None:
 	geojson = {
 		"type": "FeatureCollection",
 		"features": [
@@ -200,7 +210,9 @@ def test_scale_cartesian_to_lonlat_maps_bounds():
 	assert coords[:, 1].max() == pytest.approx(2)
 
 
-def test_build_geojson_from_coords_mm(synthetic_volume, structure_df):
+def test_build_geojson_from_coords_mm(
+	synthetic_volume: np.ndarray, structure_df: pd.DataFrame
+) -> None:
 	# synthetic_volume has only 3 coronal slices, with structures on index 1.
 	# At 25 um, bregma AP index is 228, so the coord that maps to slice 1 is
 	# (228 - 1) * 25 / 1000 = 5.675 mm.
@@ -220,13 +232,15 @@ def test_build_geojson_from_coords_mm(synthetic_volume, structure_df):
 
 
 @pytest.mark.parametrize("index", [-1, 3])
-def test_get_slice_view_rejects_out_of_range(index):
+def test_get_slice_view_rejects_out_of_range(index: int) -> None:
 	# -1 would otherwise silently return the last slice.
 	with pytest.raises(IndexError):
 		get_slice_view(np.zeros((3, 4, 5)), index, "coronal")
 
 
-def test_geojson_and_app_geometry_trace_same_regions(synthetic_volume, structure_df):
+def test_geojson_and_app_geometry_trace_same_regions(
+	synthetic_volume: np.ndarray, structure_df: pd.DataFrame
+) -> None:
 	from geobrain.app.figure import build_slice_geometry
 
 	gj = build_geojson(synthetic_volume, structure_df, "coronal", slice_indices=[0, 1, 2])

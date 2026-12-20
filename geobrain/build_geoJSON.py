@@ -4,7 +4,7 @@ Build selected per-slice GeoJSON polygons from an atlas annotation volume.
 
 import json
 import os
-from typing import Literal
+from collections.abc import Iterable, Iterator
 
 import numpy as np
 import pandas as pd
@@ -23,27 +23,24 @@ from geobrain.coord_system import (
 	slice_axis,
 	slice_index_to_coordinate_mm,
 )
+from geobrain.types import Orientation, PolygonMode
 
 
 def get_slice_view(
 	volume: np.ndarray,
 	index: int,
-	orientation: str,
+	orientation: Orientation,
 ) -> np.ndarray:
 	"""
 	Extract a 2D slice from a 3D annotation volume.
 
 	Args:
-	    volume : np.ndarray
-	        3D annotation volume.
-	    index : int
-	        Slice index along the chosen orientation.
-	    orientation : {"coronal", "sagittal", "horizontal"}
-	        Anatomical slicing direction.
+	    volume: 3D annotation volume.
+	    index: Slice index along the chosen orientation.
+	    orientation: Anatomical slicing direction.
 
 	Returns:
-	    np.ndarray
-	        2D array representing the selected slice.
+	    2D array representing the selected slice.
 
 	Raises:
 	    ValueError: If orientation is unknown.
@@ -78,17 +75,13 @@ def clean_polygons_geometry(
 	    5. Merge all survivors with unary_union into a single MultiPolygon.
 
 	Args:
-	    polys : list[Polygon]
-	        Raw candidate polygons from rasterization or contour extraction.
-	    min_area_px : float
-	        Minimum polygon area in pixels. Smaller components are discarded.
-	    simplify_px : float
-	        Simplification tolerance in pixels (Douglas-Peucker).
+	    polys: Raw candidate polygons from rasterization or contour extraction.
+	    min_area_px: Minimum polygon area in pixels. Smaller components are discarded.
+	    simplify_px: Simplification tolerance in pixels (Douglas-Peucker).
 	        Pass 0 to skip simplification.
 
 	Returns:
-	    MultiPolygon | None
-	        Merged geometry, or None if nothing survives cleaning.
+	    Merged geometry, or None if nothing survives cleaning.
 	"""
 	survivors: list[Polygon] = []
 
@@ -143,12 +136,9 @@ def _mask_to_polygon_raster(
 	boundaries.
 
 	Args:
-	    mask : np.ndarray
-	        2D binary mask (will be cast to uint8 internally).
-	    min_area_px : float
-	        Minimum polygon area in pixels.
-	    simplify_px : float
-	        Simplification tolerance in pixels.
+	    mask: 2D binary mask (will be cast to uint8 internally).
+	    min_area_px: Minimum polygon area in pixels.
+	    simplify_px: Simplification tolerance in pixels.
 
 	Returns:
 	    MultiPolygon | None
@@ -185,14 +175,10 @@ def _mask_to_polygon_contour(
 	resolutions. Slower due to the smoothing step.
 
 	Args:
-	    mask : np.ndarray
-	        2D binary mask.
-	    min_area_px : float
-	        Minimum polygon area in pixels.
-	    simplify_px : float
-	        Simplification tolerance in pixels.
-	    smooth_sigma : float
-	        Gaussian smoothing sigma applied before contour extraction.
+	    mask: 2D binary mask.
+	    min_area_px: Minimum polygon area in pixels.
+	    simplify_px: Simplification tolerance in pixels.
+	    smooth_sigma: Gaussian smoothing sigma applied before contour extraction.
 
 	Returns:
 	    MultiPolygon | None
@@ -221,7 +207,7 @@ def mask_to_polygon(
 	mask: np.ndarray,
 	min_area_px: float,
 	simplify_px: float,
-	polygon_mode: Literal["raster", "contour"] = "contour",
+	polygon_mode: PolygonMode = "contour",
 	smooth_sigma: float = 1.0,
 ) -> MultiPolygon | None:
 	"""
@@ -231,20 +217,14 @@ def mask_to_polygon(
 	passes the result through clean_polygons_geometry.
 
 	Args:
-	    mask : np.ndarray
-	        2D binary mask for a single brain region.
-	    min_area_px : float
-	        Minimum polygon area in pixels.
-	    simplify_px : float
-	        Simplification tolerance in pixels.
-	    polygon_mode : {"raster", "contour"}, default="contour"
-	        "raster" is faster; "contour" produces smoother boundaries.
-	    smooth_sigma : float, default=1.0
-	        Gaussian sigma, used only when polygon_mode="contour".
+	    mask: 2D binary mask for a single brain region.
+	    min_area_px: Minimum polygon area in pixels.
+	    simplify_px: Simplification tolerance in pixels.
+	    polygon_mode: "raster" is faster; "contour" produces smoother boundaries.
+	    smooth_sigma: Gaussian sigma, used only when polygon_mode="contour".
 
 	Returns:
-	    MultiPolygon | None
-	        Cleaned geometry, or None if the mask is empty or too small.
+	    Cleaned geometry, or None if the mask is empty or too small.
 	"""
 	if polygon_mode == "raster":
 		return _mask_to_polygon_raster(mask, min_area_px, simplify_px)
@@ -257,14 +237,14 @@ def mask_to_polygon(
 
 def slice_regions(
 	volume: np.ndarray,
-	slice_indices,
-	orientation: str,
+	slice_indices: Iterable[int],
+	orientation: Orientation,
 	voxel_size_um: tuple[float, float, float] | None = None,
 	min_area_px: float = 5.0,
 	simplify_px: float = 0.8,
 	smooth_sigma: float = 1.0,
-	polygon_mode: Literal["raster", "contour"] = "contour",
-):
+	polygon_mode: PolygonMode = "contour",
+) -> Iterator[tuple[int, tuple[int, ...], list[tuple[int, Polygon | MultiPolygon]]]]:
 	"""
 	Yield ``(slice_index, slice_shape, regions)`` for each requested slice.
 
@@ -326,24 +306,18 @@ def scale_cartesian_to_lonlat(
 	ranges, which distorts slices whose shape differs from the ranges'.
 
 	Args:
-	    geojson_obj : dict
-	        GeoJSON FeatureCollection containing coordinates in atlas
+	    geojson_obj: GeoJSON FeatureCollection containing coordinates in atlas
 	        Cartesian pixel space [x, y].
-	    lon_range : tuple[float, float], default=(-10.0, 10.0)
-	        Output longitude range used for min-max scaling.
-	    lat_range : tuple[float, float], default=(-10.0, 10.0)
-	        Output latitude range used for min-max scaling.
-	    keep_aspect : bool, default=True
-	        Use one scale factor for both axes so shapes are not distorted.
+	    lon_range: Output longitude range used for min-max scaling.
+	    lat_range: Output latitude range used for min-max scaling.
+	    keep_aspect: Use one scale factor for both axes so shapes are not distorted.
 
 	Returns:
-	    dict
-	        The modified GeoJSON FeatureCollection with coordinates
-	        transformed into pseudo lon/lat space.
+	    The modified GeoJSON FeatureCollection with coordinates
+	    transformed into pseudo lon/lat space.
 
 	Raises:
-	    ValueError
-	        If an unsupported geometry type is encountered.
+	    ValueError: If an unsupported geometry type is encountered.
 
 	Examples:
 	    Convert atlas coordinates before choropleth rendering:
@@ -414,14 +388,14 @@ def scale_cartesian_to_lonlat(
 def build_geojson(
 	volume: np.ndarray,
 	structure_df: pd.DataFrame,
-	orientation: str,
+	orientation: Orientation,
 	resolution_um: float = 25,
 	species: str = "mouse",
 	voxel_size_um: tuple[float, float, float] | None = None,
 	min_area_px: float = 5.0,
 	simplify_px: float = 0.8,
 	smooth_sigma: float = 1.0,
-	polygon_mode: Literal["raster", "contour"] = "contour",
+	polygon_mode: PolygonMode = "contour",
 	slice_indices: list[int] | None = None,
 	coords_mm: list[float] | None = None,
 	start_mm: float | None = None,
@@ -453,63 +427,43 @@ def build_geojson(
 	geoJSON standard way.
 
 	Args:
-	    volume : np.ndarray
-	        3D Allen CCF annotation volume containing integer structure IDs.
-	    structure_df : pd.DataFrame
-	        Ontology table, e.g. ``BrainGlobeAtlas.structure_df`` from ``load_atlas()``.
-	    orientation : {"coronal", "sagittal", "horizontal"}
-	        Slice orientation used when extracting 2D views from the volume.
-	    resolution_um : float, default=25
-	        Isotropic atlas voxel size in microns, e.g. ``BrainGlobeAtlas.resolution_um``.
-	    species : str, default="mouse"
-	        Atlas species, e.g. ``BrainGlobeAtlas.species``. Bregma-relative
+	    volume: 3D Allen CCF annotation volume containing integer structure IDs.
+	    structure_df: Ontology table, e.g. ``BrainGlobeAtlas.structure_df`` from ``load_atlas()``.
+	    orientation: Slice orientation used when extracting 2D views from the volume.
+	    resolution_um: Isotropic atlas voxel size in microns, e.g. ``BrainGlobeAtlas.resolution_um``.
+	    species: Atlas species, e.g. ``BrainGlobeAtlas.species``. Bregma-relative
 	        coordinates (coords_mm, start_mm/end_mm) are only supported for
 	        "mouse"; other species must select slices with slice_indices, and
 	        their features get ``coordinate_mm=None``.
-	    voxel_size_um : tuple[float, float, float] | None, default=None
-	        Per-axis voxel size (AP, DV, LR), e.g. ``BrainGlobeAtlas.voxel_size_um``.
+	    voxel_size_um: Per-axis voxel size (AP, DV, LR), e.g. ``BrainGlobeAtlas.voxel_size_um``.
 	        Required for anisotropic atlases; takes precedence over
 	        resolution_um. Polygons are stretched by their in-plane voxel sizes
 	        so slices keep their true proportions.
-	    min_area_px : float, default=5.0
-	        Minimum polygon area in pixels. Smaller polygons are discarded.
-	    simplify_px : float, default=0.8
-	        Polygon simplification tolerance in pixels. Higher values reduce
+	    min_area_px: Minimum polygon area in pixels. Smaller polygons are discarded.
+	    simplify_px: Polygon simplification tolerance in pixels. Higher values reduce
 	        vertex count and file size but may reduce anatomical detail.
-	    smooth_sigma : float, default=1.0
-	        Gaussian smoothing sigma used only when
+	    smooth_sigma: Gaussian smoothing sigma used only when
 	        polygon_mode="contour".
-	    polygon_mode : {"raster", "contour"}, default="contour"
-	        Method used to convert binary masks into polygon geometry.
+	    polygon_mode: Method used to convert binary masks into polygon geometry.
 	            "raster"  : pixel-boundary polygonization.
 	            "contour" : Gaussian smoothing followed by contour extraction.
-	    slice_indices : list[int] | None, default=None
-	        Explicit Allen slice indices to include.
-	    coords_mm : list[float] | None, default=None
-	        Explicit stereotaxic coordinates in millimetres relative to Bregma (mm)
-	    start_mm : float | None, default=None
-	        Start coordinate in millimetres for interval selection.
-	    end_mm : float | None, default=None
-	        End coordinate in millimetres for interval selection.
-	    step_mm : float | None, default=None
-	        Optional spacing between sampled coordinates in millimetres.
+	    slice_indices: Explicit Allen slice indices to include.
+	    coords_mm: Explicit stereotaxic coordinates in millimetres relative to Bregma (mm)
+	    start_mm: Start coordinate in millimetres for interval selection.
+	    end_mm: End coordinate in millimetres for interval selection.
+	    step_mm: Optional spacing between sampled coordinates in millimetres.
 	        If None, all Allen slices in the interval are included.
-	    lon_range : tuple[float, float], default=(-15.0, 15.0)
-	        Output longitude range used during coordinate scaling.
-	    lat_range : tuple[float, float], default=(-10.0, 10.0)
-	        Output latitude range used during coordinate scaling.
-	    keep_aspect : bool, default=True
-	        Keep the slice's proportions when scaling to lon/lat (see
+	    lon_range: Output longitude range used during coordinate scaling.
+	    lat_range: Output latitude range used during coordinate scaling.
+	    keep_aspect: Keep the slice's proportions when scaling to lon/lat (see
 	        scale_cartesian_to_lonlat).
 
 	Returns:
-	    dict
-	        GeoJSON FeatureCollection containing all extracted brain-region
-	        polygons across all selected slices.
+	    GeoJSON FeatureCollection containing all extracted brain-region
+	    polygons across all selected slices.
 
 	Raises:
-	    ValueError
-	        If both slice_indices and stereotaxic coordinates are provided.
+	    ValueError: If both slice_indices and stereotaxic coordinates are provided.
 
 	Examples:
 	    Build from explicit stereotaxic coordinates:
@@ -563,7 +517,8 @@ def build_geojson(
 			"slice_indices, coords_mm, or start_mm/end_mm."
 		)
 
-	voxel = tuple(float(v) for v in (voxel_size_um or (resolution_um,) * 3))
+	vx, vy, vz = voxel_size_um or (resolution_um, resolution_um, resolution_um)
+	voxel = (float(vx), float(vy), float(vz))
 	# Voxel size along the slicing axis: the one that turns mm into slice
 	# indices (bregma coordinates are mouse-only, whose atlases are isotropic).
 	resolution_um = voxel[slice_axis(orientation)]
@@ -658,14 +613,11 @@ def save_geojson(
 	Save a GeoJSON FeatureCollection to disk.
 
 	Args:
-	    geojson_obj : dict
-	        GeoJSON FeatureCollection to save.
-	    out_path : str
-	        Output GeoJSON file path.
+	    geojson_obj: GeoJSON FeatureCollection to save.
+	    out_path: Output GeoJSON file path.
 
 	Returns:
-	    str
-	        Absolute path to the saved GeoJSON file.
+	    Absolute path to the saved GeoJSON file.
 
 	Examples:
 	    Save a GeoJSON file produced by build_geojson():

@@ -1,4 +1,4 @@
-from typing import Literal
+from typing import Any, Literal
 
 type ScoreName = Literal[
 	"rel_abundance",
@@ -16,8 +16,22 @@ type ReferenceMode = Literal[
 	"group",
 ]
 
+type Orientation = Literal[
+	"coronal",
+	"sagittal",
+	"horizontal",
+]
+
+type PolygonMode = Literal[
+	"raster",
+	"contour",
+]
+
 type AreaUnit = Literal[
 	"mm2",
 	"mm3",
 	"px2",
 ]
+
+# One score-table row as ``DataFrame.to_dict("records")`` yields it.
+type ScoreRecord = dict[str, Any]

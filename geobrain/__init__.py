@@ -35,11 +35,11 @@ from geobrain.io import (
 )
 from geobrain.metadata import MetadataConfig
 from geobrain.scores import (
+	Scorer,
 	compute_animal_region_counts,
 	find_animal_id,
 	load_refatlas_regions,
 	save_scores,
-	Scorer,
 	score_table,
 )
 from geobrain.types import AreaUnit, ReferenceMode, RelAbundanceMethod, ScoreName

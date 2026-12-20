@@ -4,6 +4,9 @@ Fixtures are synthetic and self-contained so the suite is deterministic and
 never touches the network (Allen Institute downloads are mocked or avoided).
 """
 
+from pathlib import Path
+from typing import Any
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -104,7 +107,7 @@ def region_by_subject() -> pd.DataFrame:
 	)
 
 
-def _write_quint_csv(path, region_rows):
+def _write_quint_csv(path: Path, region_rows: list[tuple[int, str, int, float]]) -> None:
 	"""Write a QUINT-style ';'-separated *_RefAtlasRegions.csv file.
 
 	region_rows: list of (region_id, region_name, object_count, region_area).
@@ -120,7 +123,7 @@ def _write_quint_csv(path, region_rows):
 
 
 @pytest.fixture
-def quint_dir(tmp_path):
+def quint_dir(tmp_path: Path) -> str:
 	"""Directory of synthetic QUINT exports for 4 animals across 2 groups.
 
 	Animal A1 has region 315 split into two rows (4 + 6) to exercise the
@@ -154,7 +157,7 @@ def quint_dir(tmp_path):
 
 
 @pytest.fixture
-def metadata_csv(tmp_path):
+def metadata_csv(tmp_path: Path) -> str:
 	"""Metadata CSV mapping animals to groups. Column names include leading
 	whitespace to exercise the column-stripping in MetadataConfig.load().
 	"""
@@ -170,7 +173,7 @@ def metadata_csv(tmp_path):
 def sample_geojson() -> dict:
 	"""Small lon/lat FeatureCollection with two regions plus an excluded one."""
 
-	def feature(rid, name, square):
+	def feature(rid: int, name: str, square: list[list[float]]) -> dict[str, Any]:
 		return {
 			"type": "Feature",
 			"properties": {
